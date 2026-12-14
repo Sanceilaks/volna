@@ -1,0 +1,25 @@
+[workspace]
+members = ["crates/core", "crates/server", "crates/providers/soundcloud", "crates/providers/yandex-music"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "WTFPL"
+publish = false
+
+[workspace.dependencies]
+axum = "0.8"
+env_logger = "0.11"
+http = "1"
+log = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+url = "2"
+volna-core = { path = "crates/core" }
+volna-soundcloud = { path = "crates/providers/soundcloud" }
+volna-yandex-music = { path = "crates/providers/yandex-music" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

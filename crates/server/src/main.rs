@@ -1,0 +1,49 @@
+//! Volna's HTTP process entry point.
+//!
+//! `VOLNA_BIND` selects the listen address. Local execution defaults to loopback
+//! and the Docker image sets its own address to listen inside the container.
+
+mod routes;
+
+use std::{env, error::Error};
+
+use tokio::{net::TcpListener, signal};
+use volna_core::Providers;
+use volna_soundcloud::SoundCloud;
+use volna_yandex_music::YandexMusic;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .try_init()?;
+
+    let bind = env::var("VOLNA_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let listener = TcpListener::bind(&bind).await?;
+    log::info!("Volna listening on {}", listener.local_addr()?);
+    let mut providers = Providers::default();
+    providers.register(SoundCloud);
+    providers.register(YandexMusic);
+
+    axum::serve(listener, routes::router(providers))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+/// Tells Axum to stop accepting new connections and drain in-flight requests.
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        // Docker sends SIGTERM on stop. Interactive runs normally receive SIGINT.
+        if let Ok(mut terminate) = signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            tokio::select! {
+                _ = signal::ctrl_c() => {},
+                _ = terminate.recv() => {},
+            }
+            return;
+        }
+    }
+
+    // Also covers non-Unix hosts and failure to register the SIGTERM handler.
+    let _ = signal::ctrl_c().await;
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "repository": "https://github.com/rewrite-rs/skills",
+      "commit": "3401e9684565e101c8da6c196f66c01160f77c9a",
+      "license": "BSD-3-Clause",
+      "destination": ".agents/skills",
+      "skills": [
+        "skills/rust/idiomatic-rust",
+        "skills/rust/ownership-not-clone",
+        "skills/rust/async-rust",
+        "skills/rust/rust-errors",
+        "skills/rust/rust-api-design",
+        "skills/rust/type-driven-design",
+        "skills/misc/rust-serde",
+        "skills/workflow/rust-testing",
+        "skills/rust/rust-observability",
+        "skills/workflow/rust-code-review"
+      ]
+    }
+  ]
+}

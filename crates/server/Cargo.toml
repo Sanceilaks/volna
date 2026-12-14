@@ -1,0 +1,23 @@
+[package]
+name = "volna-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "volna"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde.workspace = true
+tokio.workspace = true
+volna-core.workspace = true
+volna-soundcloud.workspace = true
+volna-yandex-music.workspace = true
+
+[lints]
+workspace = true

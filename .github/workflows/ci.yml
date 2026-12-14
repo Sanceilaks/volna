@@ -1,0 +1,25 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t volna:ci .
+      - run: |
+          docker run -d --name volna -p 127.0.0.1:8080:8080 volna:ci
+          trap 'docker logs volna; docker rm -f volna' EXIT
+          curl --retry 5 --retry-connrefused --fail http://127.0.0.1:8080/healthz
