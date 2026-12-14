@@ -6,6 +6,9 @@ Thanks for helping out! Bug reports, fixes, and new sources are all welcome.
 
 You need [rustup](https://rustup.rs). It picks up the right toolchain, including Clippy and rustfmt, from `rust-toolchain.toml`. Docker is only needed to build the image.
 
+Alternatively, run `nix develop` to enter the pinned Rust development shell.
+`nix build` builds the server package and runs workspace tests; `nix run` starts it.
+
 ```sh
 cargo run --locked -p volna-server   # listens on 127.0.0.1:8080
 ```

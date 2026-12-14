@@ -104,6 +104,19 @@ curl -s 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/track' | mpv -
 
 Yandex Music links also need your token in the `X-Yandex-Music-Token` header.
 
+### Nix
+
+With flakes enabled:
+
+```sh
+nix run .            # build and start Volna on 127.0.0.1:8080
+nix develop          # Rust toolchain, rustfmt, Clippy, and build tools
+nix build .          # binary at result/bin/volna
+```
+
+The dev shell and package use the toolchain pinned in `rust-toolchain.toml`.
+Configuration uses the same environment variables as other installations.
+
 ## 🎧 Sources
 
 | Source | Status |
