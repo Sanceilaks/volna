@@ -11,9 +11,6 @@
   <img src="https://img.shields.io/badge/rust-blazingly%20fast%E2%84%A2-orange?logo=rust" alt="Blazingly fast">
   <img src="https://img.shields.io/badge/unsafe-forbidden-success" alt="unsafe forbidden">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-lightgrey" alt="WTFPL"></a>
-</p>
-
-<p align="center">
   <a href="https://github.com/Sanceilaks/made-in-russia-badge"><img src="https://raw.githubusercontent.com/Sanceilaks/made-in-russia-badge/main/badges/signal.svg" alt="Made in Russia"></a>
 </p>
 
@@ -142,10 +139,6 @@ Redis is optional and caches metadata only. Tokens are not stored.
 
 - [API reference](docs/api.md): endpoints, supported links, errors
 - [Contributing](CONTRIBUTING.md): building, testing, adding a provider
-
-## Related project
-
-[Acoola Music Bot](https://github.com/Sanceilaks/acoola-music-bot) is a music plugin for Sharkord voice channels. It supports YDLS-compatible streaming servers; see its documentation for configuration. Volna is a separate project, not a required dependency.
 
 ## 📄 License
 
