@@ -29,7 +29,7 @@
   <a href="#-features">Features</a> ·
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-sources">Sources</a> ·
-  <a href="#-next-waves">Next waves</a> ·
+  <a href="#%EF%B8%8F-still-building">Still building</a> ·
   <a href="#-configuration">Configuration</a> ·
   <a href="docs/api.md">API reference</a>
 </p>
@@ -149,19 +149,28 @@ Every source is a separate crate behind one `Provider` trait, so [adding another
 - No transcoding or seeking.
 - Not a full Lavalink server: it loads and decodes tracks but does not play them in Discord.
 
-## 🏄 Next waves
+## 🛠️ Still building
 
-This is where we want Volna to end up, not what it does today, and there are no dates attached.
+Volna already does the main thing: it takes a link and gives you music. But there is much more on the drawing board.
 
-- [ ] Authorization
-- [ ] A credential store for source accounts
-- [ ] Sharding
-- [ ] As many sources as we can get our hands on
-- [ ] Re-encoding, preferably zero-copy (as far as physics lets us)
+- 🌋 **A full Lavalink alternative**, ideally drop-in: change the server address and your bot never notices
+- 🔎 **Search, albums and playlists**
+- ⏩ **Seeking** with byte-range requests
+- 🎯 **Sharper Spotify matching** by duration and ISRC, so you get the song and not a one-hour loop of it
+- 🔑 **Authorization** and a **credential store** for source accounts
+- 🧩 **Sharding**
+- 📊 **Prometheus metrics**
+- 🕵️ **Outbound proxy support**, for when a source dislikes your server's IP
+- 🎧 **More services.** As many more as we can manage
+- ⚡ **Re-encoding**, preferably zero-copy (as far as physics lets us)
 
-## 🤝 Pull requests welcome
+### 🤝 Lend a hand
 
-Pick anything from the list above, or bring your own idea. Volna is obviously not perfect, and if you know how to do something better, we are not going to argue. Open an issue or go straight to a pull request: [CONTRIBUTING.md](CONTRIBUTING.md) has what you need.
+We don't pretend everything is perfect. Some features are missing, some solutions could be more elegant, and somewhere there is surely a bug waiting for exactly your link.
+
+So all kinds of help count. Add the source you listen to. Rewrite the part that hurts to look at. Tell us what broke and on which track. Suggest something we haven't thought of. Even a fixed typo makes the project better.
+
+Getting started is easy: each source lives in its own crate, and [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test everything.
 
 ## ⚙️ Configuration
 
