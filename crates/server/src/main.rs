@@ -16,7 +16,9 @@ use std::{env, error::Error};
 use tokio::{net::TcpListener, signal};
 use volna_core::Providers;
 use volna_soundcloud::SoundCloud;
+use volna_spotify::Spotify;
 use volna_yandex_music::YandexMusic;
+use volna_youtube::YouTube;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -30,6 +32,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut providers = Providers::default();
     providers.register(SoundCloud::new());
     providers.register(YandexMusic::new());
+    let youtube = YouTube::new();
+    providers.register(youtube.clone());
+    providers.register(Spotify::new(move |track, artist| {
+        let youtube = youtube.clone();
+        Box::pin(async move { youtube.open_music(&track, &artist).await })
+    }));
 
     axum::serve(listener, routes::router(providers, metadata_cache))
         .with_graceful_shutdown(shutdown())

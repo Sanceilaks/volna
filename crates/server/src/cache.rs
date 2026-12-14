@@ -1,8 +1,7 @@
 //! Optional Redis memory for successful metadata lookups.
 //!
-//! A file address from Yandex or SoundCloud is created for one download, so the
-//! audio stream is never stored. The Redis key is a hash of the track scheme,
-//! host, path, and the caller credential. The credential bytes are not written.
+//! Each download resolves its own file address. The Redis key is a hash of the
+//! canonical track URL and the caller credential. The credential bytes are not written.
 //! When Redis is unset or does not answer at startup, lookups go to the source.
 
 use std::{env, time::Duration};
@@ -240,6 +239,8 @@ fn restore(payload: &str) -> Option<Metadata> {
 fn static_source(source: &str) -> Option<&'static str> {
     match source {
         "yandex-music" => Some("yandex-music"),
+        "youtube" => Some("youtube"),
+        "spotify" => Some("spotify"),
         _ => None,
     }
 }

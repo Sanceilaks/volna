@@ -23,7 +23,9 @@ tokio.workspace = true
 url.workspace = true
 volna-core.workspace = true
 volna-soundcloud.workspace = true
+volna-spotify.workspace = true
 volna-yandex-music.workspace = true
+volna-youtube.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true

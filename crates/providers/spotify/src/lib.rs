@@ -1,0 +1,161 @@
+//! Metadata for one Spotify track, with playback supplied by the server.
+
+mod embed;
+
+use std::time::Duration;
+
+use http::HeaderValue;
+use reqwest::{Client, StatusCode, redirect::Policy};
+use url::Url;
+use volna_core::{Metadata, MetadataFuture, OpenAudioFuture, Provider, ResolveError};
+
+const HOST: &str = "open.spotify.com";
+const ORIGIN: &str = "https://open.spotify.com";
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+const BAD_RESPONSE: ResolveError = ResolveError::Upstream("spotify_bad_response");
+const UNAVAILABLE: ResolveError = ResolveError::Upstream("spotify_unavailable");
+const NOT_FOUND: ResolveError = ResolveError::NotFound("spotify_not_found");
+const BAD_PATH: ResolveError = ResolveError::UnsupportedPath("spotify_unsupported_path");
+const NO_AUDIO_MATCH: ResolveError = ResolveError::NotFound("spotify_youtube_no_match");
+
+type OpenMatch = dyn Fn(Metadata, String) -> OpenAudioFuture<'static> + Send + Sync;
+
+/// Spotify track metadata with an injected audio lookup.
+pub struct Spotify {
+    http: Client,
+    open_match: Box<OpenMatch>,
+}
+
+impl Spotify {
+    /// Build a public catalog client. Audio is opened with the supplied lookup.
+    pub fn new(
+        open_match: impl Fn(Metadata, String) -> OpenAudioFuture<'static> + Send + Sync + 'static,
+    ) -> Self {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .redirect(Policy::none())
+            .build()
+            .expect("Spotify HTTP client builds");
+        Self {
+            http,
+            open_match: Box::new(open_match),
+        }
+    }
+
+    async fn lookup(&self, id: &str) -> Result<embed::CatalogTrack, ResolveError> {
+        let mut endpoint = Url::parse(ORIGIN).expect("constant Spotify origin");
+        endpoint.set_path(&format!("/embed/track/{id}"));
+        let mut response = self
+            .http
+            .get(endpoint)
+            .send()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        log::debug!(
+            "spotify.embed.response track_id={id} status={}",
+            response.status().as_u16()
+        );
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(NOT_FOUND),
+            _ => return Err(UNAVAILABLE),
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > BODY_LIMIT as u64)
+        {
+            return Err(BAD_RESPONSE);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+            if chunk.len() > BODY_LIMIT - bytes.len() {
+                return Err(BAD_RESPONSE);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        embed::metadata(&String::from_utf8_lossy(&bytes), id)
+    }
+}
+
+impl Provider for Spotify {
+    fn supports(&self, url: &Url) -> bool {
+        url.host_str() == Some(HOST)
+    }
+
+    fn metadata_url(&self, url: &Url) -> Result<Option<Url>, ResolveError> {
+        let id = track_id(url)?;
+        let mut canonical = Url::parse(ORIGIN).expect("constant Spotify origin");
+        canonical.set_path(&format!("/track/{id}"));
+        Ok(Some(canonical))
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        url: &'a Url,
+        _credential: Option<&'a HeaderValue>,
+    ) -> MetadataFuture<'a> {
+        Box::pin(async move {
+            self.lookup(track_id(url)?)
+                .await
+                .map(|track| track.metadata)
+        })
+    }
+
+    fn open_audio<'a>(
+        &'a self,
+        url: &'a Url,
+        _credential: Option<&'a HeaderValue>,
+    ) -> OpenAudioFuture<'a> {
+        Box::pin(async move {
+            let track = self.lookup(track_id(url)?).await?;
+            let artist = track.primary_artist.ok_or(NO_AUDIO_MATCH)?;
+            match (self.open_match)(track.metadata, artist).await {
+                Err(ResolveError::NotFound("youtube_no_music_match")) => Err(NO_AUDIO_MATCH),
+                result => result,
+            }
+        })
+    }
+}
+
+fn track_id(url: &Url) -> Result<&str, ResolveError> {
+    let mut segments = url.path_segments().ok_or(BAD_PATH)?;
+    let first = segments.next();
+    let track = match first {
+        Some(prefix) if prefix.starts_with("intl-") || prefix == "embed" => segments.next(),
+        _ => first,
+    };
+    let id = segments
+        .next()
+        .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    if track != Some("track") || segments.next().is_some() {
+        return Err(BAD_PATH);
+    }
+    id.ok_or(BAD_PATH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use volna_core::Providers;
+
+    #[test]
+    fn caches_the_same_track_for_share_localized_and_embed_links() {
+        let mut providers = Providers::default();
+        providers.register(Spotify::new(|_, _| {
+            Box::pin(async { Err(ResolveError::NotImplemented) })
+        }));
+        let headers = http::HeaderMap::new();
+        let id = "4cOdK2wGLETKBW3PvgPWqT";
+        let canonical = format!("https://open.spotify.com/track/{id}");
+        for variant in ["track", "intl-de/track", "embed/track"] {
+            let url = format!("https://open.spotify.com/{variant}/{id}?si=share");
+            let identity = providers
+                .metadata_identity(&url, &headers)
+                .expect("identity");
+            assert_eq!(identity.url(), canonical);
+        }
+        let url = format!("https://open.spotify.com/playlist/{id}");
+        assert!(providers.metadata_identity(&url, &headers).is_err());
+    }
+}

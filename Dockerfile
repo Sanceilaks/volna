@@ -10,7 +10,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/volna /usr/local/bin/volna
-COPY LICENSE /usr/share/doc/volna/LICENSE
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/volna/
+COPY crates/providers/youtube/vendor/LICENSE /usr/share/doc/volna/yt-dlp-ejs-LICENSE
 ENV VOLNA_BIND=0.0.0.0:8080
 EXPOSE 8080
 USER 65532:65532

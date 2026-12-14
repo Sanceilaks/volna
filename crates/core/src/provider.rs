@@ -66,6 +66,15 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Canonical URL for a metadata lookup, when the adapter defines one.
+    ///
+    /// The URL must identify the same item and contain no credentials.
+    /// The default uses the original URL's scheme, host, and path.
+    /// This check performs no I/O.
+    fn metadata_url(&self, _url: &Url) -> Result<Option<Url>, ResolveError> {
+        Ok(None)
+    }
+
     /// Resolves metadata for a URL accepted by [`Self::supports`].
     ///
     /// The future may borrow the URL and credential until the operation ends.
@@ -132,23 +141,29 @@ impl Providers {
 
     /// Identity of a metadata lookup after the same URL checks as [`Self::metadata`].
     ///
-    /// The URL part is the scheme, host, and path. The query string is left out
-    /// because a track lookup does not use it. The credential is the selected
+    /// The URL part uses the adapter's canonical URL when available and
+    /// otherwise uses the original scheme, host, and path. The credential is the selected
     /// provider's header value when the caller sent one. Hash that value before
     /// writing it to a shared cache. This method performs no provider I/O.
     ///
     /// # Errors
     ///
-    /// Returns the same URL and selection errors as [`Self::metadata`].
+    /// Returns URL validation, provider selection, or canonicalization errors.
     pub fn metadata_identity(
         &self,
         input: &str,
         headers: &HeaderMap,
     ) -> Result<MetadataIdentity, ResolveError> {
         let (provider, url) = self.select(input)?;
-        let host = url.host_str().unwrap_or("");
+        let cache_url = match provider.metadata_url(&url)? {
+            Some(canonical) => canonical.into(),
+            None => {
+                let host = url.host_str().unwrap_or("");
+                format!("{}://{host}{}", url.scheme(), url.path())
+            }
+        };
         Ok(MetadataIdentity {
-            url: format!("{}://{host}{}", url.scheme(), url.path()),
+            url: cache_url,
             credential: provider_credential(provider, headers)
                 .map(|value| value.as_bytes().to_vec()),
         })
@@ -191,7 +206,7 @@ impl Providers {
     }
 }
 
-/// Scheme, host, and path of a metadata lookup, plus the raw credential header.
+/// Canonical URL of a metadata lookup, plus the raw credential header.
 ///
 /// The credential bytes are not a cache key. Callers that remember a lookup
 /// in a shared store hash them and discard this value.
@@ -201,7 +216,7 @@ pub struct MetadataIdentity {
 }
 
 impl MetadataIdentity {
-    /// Track URL without the query string.
+    /// URL used as the metadata lookup key.
     pub fn url(&self) -> &str {
         &self.url
     }

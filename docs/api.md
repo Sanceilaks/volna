@@ -1,6 +1,6 @@
 # API reference
 
-SoundCloud needs no token. Yandex Music needs the listener's token on every request. Volna forwards that token only to `api.music.yandex.net`, and only for the request that carried it. The host that sends the audio never sees it.
+SoundCloud, YouTube, and Spotify need no caller credentials. Yandex Music needs the listener's token on every request. Volna forwards that token only to `api.music.yandex.net`, and only for the request that carried it. The host that sends the audio never sees it.
 
 ## Native API
 
@@ -22,7 +22,7 @@ The body has these fields:
 }
 ```
 
-Yandex Music uses the same fields, with `"source": "yandex-music"`. A missing field is `null`. For SoundCloud, `artist` is the publisher credit when the source has one, otherwise the uploader.
+The other source values are `yandex-music`, `youtube`, and `spotify`. A missing field is `null`. For SoundCloud, `artist` is the publisher credit when the source has one, otherwise the uploader. For YouTube, `artist` is the uploader.
 
 The same URL streamed, or saved:
 
@@ -82,7 +82,7 @@ curl -fL -o track 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/trac
 curl -fL -o track.mp3 'http://127.0.0.1:8080/mp3/https://soundcloud.com/artist/track'
 ```
 
-`flac` works the same way as `mp3`. Either name succeeds only when the file is already that type. SoundCloud is often `audio/mp4`, so an `mp3` download works only when the source file itself is `audio/mpeg`. Asking for another format, or for `codec`, `time`, `items`, or `retranscode`, returns `501`.
+`flac` works the same way as `mp3`. Either name succeeds only when the file is already that type. YouTube commonly returns `audio/webm` or `audio/mp4`. Request the original format to download that audio. An `mp3` download works only when the source file itself is `audio/mpeg`. Asking for another format, or for `codec`, `time`, `items`, or `retranscode`, returns `501`.
 
 ## Track links
 
@@ -93,6 +93,25 @@ curl -fL -o track.mp3 'http://127.0.0.1:8080/mp3/https://soundcloud.com/artist/t
 | A track | `/album/<album>/track/<track>` or `/track/<track>` | `/<user>/<track>`, an optional private `/<secret>`, a short link that is one track, `/tracks/<id>`, or a player embed `?url=` |
 
 `www.music.yandex.ru` is not a Yandex track host. A profile, an album page, a playlist, a set, or a station is rejected.
+
+YouTube accepts `/watch?v=<video-id>` on `youtube.com`, `www.youtube.com`,
+`m.youtube.com` and `music.youtube.com`, and `youtu.be/<video-id>`. A watch
+link with a playlist parameter resolves only the specified video. The adapter
+supports public, on-demand videos with a direct audio format available to the
+anonymous client. YouTube can restrict playback by video, location, or server
+IP. Live streams, live replays, and videos requiring sign-in are outside this
+contract. The container runs the bundled EJS player-script solver in QuickJS-NG.
+
+Spotify accepts `https://open.spotify.com/track/<id>`, including Spotify's
+localized track URLs and embed links. Metadata and Lavalink track loading use
+Spotify's public embed catalog and keep the Spotify ID, artist credits, duration,
+and artwork. When streaming or downloading that track, Volna searches YouTube
+by the title and lead artist, then checks the result's title, artist and
+duration. It prefers artist channels and audio uploads. This is a match based
+on metadata. The YouTube recording, codec, and exact duration depend on the
+available result. If no result fits, streaming returns
+`spotify_youtube_no_match`. Playlist, album, and podcast links are outside this
+contract.
 
 ## Errors
 
@@ -110,6 +129,16 @@ Native and download failures are JSON.
 | Yandex token header is malformed | 400 | `invalid_yandex_token_header` |
 | Yandex rejected the token | 401 | `invalid_yandex_token` |
 | Page is not a track | 400 | `yandex_unsupported_path`, `soundcloud_unsupported_path` |
+| YouTube URL does not identify a single video, or the video is live or a live replay | 400 | `youtube_unsupported_path`, `youtube_live_unsupported` |
+| The video is unavailable | 404 | `youtube_not_found` |
+| YouTube refused anonymous playback | 502 | `youtube_playback_restricted` |
+| YouTube returned no usable direct audio format | 502 | `youtube_no_audio` |
+| YouTube or its audio host failed, or its response could not be read | 502 | `youtube_unavailable`, `youtube_bad_response` |
+| YouTube player challenge could not be solved or the solver was busy | 502 | `youtube_solver_failed`, `youtube_solver_busy` |
+| Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
+| Spotify track or a matching YouTube recording could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
+| Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
+| YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
 | Track does not exist | 404 | `yandex_not_found`, `soundcloud_not_found` |
 | Source cannot be reached | 502 | `yandex_unavailable`, `soundcloud_unavailable` |
 | Source payload cannot be read | 502 | `yandex_bad_response`, `soundcloud_bad_response` |
@@ -125,6 +154,15 @@ Lavalink `loadtracks` does not use this JSON shape. See [Lavalink v4](#lavalink-
 
 ## Caching and logging
 
-The cache key is a hash of the track and the caller credential. The token is not stored. Query strings are not part of the hash.
+The cache key hashes the canonical track URL and the caller credential. YouTube and Spotify use canonical URLs built from their source IDs. Other adapters use the scheme, host, and path. The token is not stored.
 
-A request log line has the method, path, source URL, and status. Provider targets use underscores: `RUST_LOG=info,volna=debug,volna_soundcloud=debug,volna_yandex_music=debug`.
+A request log line has the method, path, source URL, and status. Provider targets use underscores: `RUST_LOG=info,volna=debug,volna_soundcloud=debug,volna_yandex_music=debug,volna_youtube=debug,volna_spotify=debug`.
+
+Use `RUST_LOG=info,volna_youtube=debug` to diagnose YouTube playback. Each
+adapter operation has a `request_id`. The log records the video ID, guest
+context availability, upstream HTTP status and latency, the player
+playability status and recognized reason, attempted audio format IDs, solver
+results, and CDN responses. A CDN can reject playback without giving a
+reason. Logs record that an error body was empty or unclassified when
+appropriate. Guest IDs, raw upstream error text, challenge values and
+signed media URLs are excluded.

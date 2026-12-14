@@ -110,8 +110,8 @@ Yandex Music links also need your token in the `X-Yandex-Music-Token` header.
 | --- | --- |
 | Yandex Music | ✅ Ready |
 | SoundCloud | ✅ Ready |
-| YouTube | 🛠️ Planned |
-| Spotify | 🛠️ Planned |
+| YouTube | Public video links, audio only |
+| Spotify | Public track links with audio matched on YouTube |
 
 Every source is a separate crate behind one `Provider` trait, so [adding another](CONTRIBUTING.md#add-a-provider) does not mean rewriting the server.
 
