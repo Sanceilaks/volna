@@ -3,6 +3,7 @@
 mod diagnostics;
 mod link;
 mod player;
+mod playlist;
 mod search;
 mod solver;
 
@@ -30,7 +31,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const UNAVAILABLE: ResolveError = ResolveError::Upstream("youtube_unavailable");
 const PLAYBACK_RESTRICTED: ResolveError = ResolveError::Upstream("youtube_playback_restricted");
 
-/// YouTube adapter for one public video per URL.
+/// YouTube adapter for public video audio and video or playlist metadata.
 #[derive(Clone)]
 pub struct YouTube {
     http: Client,
@@ -368,6 +369,14 @@ impl Default for YouTube {
 }
 
 impl Provider for YouTube {
+    fn playlist<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::PlaylistFuture<'a> {
+        Box::pin(self.resolve_playlist(url))
+    }
+
     fn supports(&self, url: &Url) -> bool {
         link::supports(url)
     }

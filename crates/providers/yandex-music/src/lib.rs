@@ -1,12 +1,13 @@
 //! Yandex Music adapter for Volna.
 //!
-//! A caller passes one track link and a token for that request. The adapter asks the
-//! catalog for that track's title, artist, duration, and cover, and can open the
-//! audio file. The token is sent only to the catalog.
+//! A caller passes a track or playlist link and a token for that request. The
+//! adapter asks the catalog for metadata and can open individual track audio.
+//! The token is sent only to the catalog.
 
 mod audio;
 mod error;
 mod link;
+mod playlist;
 mod token;
 mod track;
 mod upstream;
@@ -110,6 +111,14 @@ impl Default for YandexMusic {
 }
 
 impl Provider for YandexMusic {
+    fn playlist<'a>(
+        &'a self,
+        url: &'a Url,
+        credential: Option<&'a HeaderValue>,
+    ) -> volna_core::PlaylistFuture<'a> {
+        Box::pin(self.resolve_playlist(url, credential))
+    }
+
     fn supports(&self, url: &Url) -> bool {
         url.host_str().is_some_and(is_music_host)
     }

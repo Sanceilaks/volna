@@ -15,6 +15,10 @@ use crate::{
 pub type MetadataFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Metadata, ResolveError>> + Send + 'a>>;
 
+/// Playlist metadata, or `None` when the URL is not a playlist.
+pub type PlaylistFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Vec<Metadata>>, ResolveError>> + Send + 'a>>;
+
 /// Adapter for a source of media metadata and audio.
 ///
 /// # Examples
@@ -57,6 +61,18 @@ pub type MetadataFuture<'a> =
 pub trait Provider: Send + Sync {
     /// Checks whether this adapter owns the URL. This check performs no I/O.
     fn supports(&self, url: &Url) -> bool;
+
+    /// Resolves an ordered playlist without opening audio.
+    ///
+    /// Return `None` for track URLs. Credentials follow the same request-scoped
+    /// rules as [`Self::metadata`]. The default does not recognize playlists.
+    fn playlist<'a>(
+        &'a self,
+        _url: &'a Url,
+        _credential: Option<&'a http::HeaderValue>,
+    ) -> PlaylistFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Header carrying this provider's caller-supplied credential, if any.
     ///
@@ -135,6 +151,19 @@ pub struct Providers {
 }
 
 impl Providers {
+    /// Resolves a playlist through its owning adapter, or returns `None` for a track.
+    /// Applies the same URL validation and credential selection as [`Self::metadata`].
+    pub async fn playlist(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+    ) -> Result<Option<Vec<Metadata>>, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .playlist(&url, provider_credential(provider, headers))
+            .await
+    }
+
     /// Adds an adapter after those already registered.
     pub fn register(&mut self, provider: impl Provider + 'static) {
         self.adapters.push(Box::new(provider));

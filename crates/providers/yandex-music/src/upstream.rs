@@ -221,6 +221,53 @@ mod tests {
         ));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn playlist_lookup_sends_the_token_only_in_authorization() {
+        let (base, recorded) = serve(
+            200,
+            "",
+            r#"{"result":{"trackCount":1,"tracks":[{"track":{"id":"20","title":"Night Tide"}}]}}"#,
+        )
+        .await;
+        let provider = YandexMusic::with_base(base);
+        let url = Url::parse("https://music.yandex.ru/users/listener/playlists/42").unwrap();
+        let header = HeaderValue::from_static("secret-token");
+        let tracks = provider
+            .playlist(&url, Some(&header))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tracks[0].id, "20");
+        let raw = recorded.await.unwrap();
+        let (request_line, rest) = raw.split_once("\r\n").unwrap();
+        assert_eq!(request_line, "GET /users/listener/playlists/42 HTTP/1.1");
+        assert!(!request_line.contains("secret-token"));
+        assert_eq!(
+            header_value(rest, "authorization"),
+            Some("OAuth secret-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn playlist_redirect_cannot_forward_the_token_to_another_origin() {
+        let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let location = format!("location: http://{}/steal\r\n", trap.local_addr().unwrap());
+        let (base, recorded) = serve(302, &location, "").await;
+        let provider = YandexMusic::with_base(base);
+        let url = Url::parse("https://music.yandex.ru/users/listener/playlists/42").unwrap();
+        let header = HeaderValue::from_static("secret-token");
+        assert!(matches!(
+            provider.playlist(&url, Some(&header)).await,
+            Err(ResolveError::Upstream("yandex_unavailable"))
+        ));
+        assert!(
+            timeout(Duration::from_millis(100), trap.accept())
+                .await
+                .is_err()
+        );
+        recorded.await.unwrap();
+    }
+
     #[tokio::test]
     async fn loads_one_track_and_keeps_the_token_out_of_the_url() {
         let (base, recorded) = serve(

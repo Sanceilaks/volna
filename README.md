@@ -132,7 +132,8 @@ Every source is a separate crate behind one `Provider` trait, so [adding another
 
 Version 0.1 is honest about itself:
 
-- Single tracks only: no search, albums, or playlists.
+- Playlist metadata is available through the native API for all four sources.
+  Streaming and Lavalink still operate on single tracks. No album loading or public search API.
 - No transcoding or seeking. You get the source file as is.
 - Not a full Lavalink server: it loads and decodes tracks but does not play them in Discord.
 

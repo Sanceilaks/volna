@@ -1,6 +1,7 @@
-//! Metadata for one Spotify track, with playback supplied by the server.
+//! Spotify track and public playlist metadata, with track playback supplied by the server.
 
 mod embed;
+mod playlist;
 
 use std::time::Duration;
 
@@ -48,8 +49,13 @@ impl Spotify {
     }
 
     async fn lookup(&self, id: &str) -> Result<embed::CatalogTrack, ResolveError> {
+        let html = self.embed_page("track", id).await?;
+        embed::metadata(&html, id)
+    }
+
+    async fn embed_page(&self, kind: &str, id: &str) -> Result<String, ResolveError> {
         let mut endpoint = Url::parse(ORIGIN).expect("constant Spotify origin");
-        endpoint.set_path(&format!("/embed/track/{id}"));
+        endpoint.set_path(&format!("/embed/{kind}/{id}"));
         let mut response = self
             .http
             .get(endpoint)
@@ -78,11 +84,25 @@ impl Spotify {
             }
             bytes.extend_from_slice(&chunk);
         }
-        embed::metadata(&String::from_utf8_lossy(&bytes), id)
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
 impl Provider for Spotify {
+    fn playlist<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::PlaylistFuture<'a> {
+        Box::pin(async move {
+            let Some(id) = playlist::playlist_id(url)? else {
+                return Ok(None);
+            };
+            let html = self.embed_page("playlist", id).await?;
+            playlist::metadata(&html, id).map(Some)
+        })
+    }
+
     fn supports(&self, url: &Url) -> bool {
         url.host_str() == Some(HOST)
     }
@@ -141,6 +161,10 @@ impl Provider for Spotify {
 }
 
 fn track_id(url: &Url) -> Result<&str, ResolveError> {
+    item_id(url, "track")
+}
+
+fn item_id<'a>(url: &'a Url, kind: &str) -> Result<&'a str, ResolveError> {
     let mut segments = url.path_segments().ok_or(BAD_PATH)?;
     let first = segments.next();
     let track = match first {
@@ -150,7 +174,7 @@ fn track_id(url: &Url) -> Result<&str, ResolveError> {
     let id = segments
         .next()
         .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-    if track != Some("track") || segments.next().is_some() {
+    if track != Some(kind) || segments.next().is_some() {
         return Err(BAD_PATH);
     }
     id.ok_or(BAD_PATH)
