@@ -1,4 +1,6 @@
-<h1 align="center">Volna</h1>
+<p align="center">
+  <img src="docs/logo.png" width="480" alt="Volna">
+</p>
 
 <p align="center">
   A track link in. Metadata, a stream, or a file out.<br>
