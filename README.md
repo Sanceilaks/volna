@@ -36,7 +36,7 @@
 
 ## 🤔 Why does this exist?
 
-Because getting one track into your app should not look like this:
+Because getting a single track into your app shouldn't look like this:
 
 ```python
 # spawn a Python program, babysit its stdout, hope for the best
@@ -51,7 +51,7 @@ It should look like this:
 curl -o track 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/track'
 ```
 
-yt-dlp is a great command-line tool. It is just not a service. Volna is: a long-running server with connection pooling, real HTTP status codes, machine-readable errors, and a stream you can read directly.
+yt-dlp is a great command-line tool. It just isn't a service. Volna is: a long-running server with connection pooling, proper HTTP status codes, machine-readable errors, and a stream you can read straight from the response.
 
 ## ✨ Features
 
@@ -59,10 +59,10 @@ yt-dlp is a great command-line tool. It is just not a service. Volna is: a long-
 No interpreter to boot and no process to spawn per request. Async Rust on Tokio, reused connections, and optional Redis caching for metadata.
 
 ### 🦀 Memory safe
-`unsafe` is forbidden in all of Volna's own crates. Not "discouraged": the compiler refuses to build it.
+`unsafe` is forbidden in every Volna crate. Not "discouraged": it simply won't compile.
 
 ### 🎧 Four sources, one API
-Yandex Music, SoundCloud, YouTube and Spotify. Same endpoints, same JSON, same errors. Your code does not care where the link came from.
+Yandex Music, SoundCloud, YouTube and Spotify. Same endpoints, same JSON shape, same error format. Your code never has to care where a link came from.
 
 ### 🎚️ Pick a format
 Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the source has one. It never re-encodes, so what you get is what the source served.
@@ -78,7 +78,7 @@ Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the sourc
 Audio flows from the source to you as you read it, with backpressure. Nothing piles up on disk, and if you hang up, Volna stops pulling.
 
 ### 🔐 Paranoid about your token
-It is used for that one request. Never logged, never stored, never shown to the host that serves the audio. Redirects to unexpected places are refused.
+It's used for that one request and nothing else: never logged, never stored, never shown to the host serving the audio. Unexpected redirects get turned away.
 
 ### 📦 Tiny to deploy
 One binary in a slim, non-root Docker image for amd64 and arm64. No Python, no ffmpeg, no sidecars.
@@ -107,7 +107,7 @@ curl --get http://127.0.0.1:8080/api/v1/metadata \
 }
 ```
 
-Play it straight away:
+Or just play it:
 
 ```sh
 curl -s 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/track' | mpv -
@@ -119,7 +119,7 @@ YouTube works the same way, and you can ask for M4A:
 curl -o track.m4a 'http://127.0.0.1:8080/m4a/https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 ```
 
-So do Spotify track links:
+Spotify track links work too:
 
 ```sh
 curl -o track 'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
@@ -149,12 +149,12 @@ Configuration uses the same environment variables as other installations.
 | YouTube | Public videos, including `music.youtube.com` and `youtu.be` | None | YouTube, audio only |
 | Spotify | Public tracks | None | **YouTube**, found by title and artist |
 
-Good to know:
+Worth knowing:
 
-- **Spotify audio is a match, not the original.** Metadata comes from Spotify, sound comes from the first playable YouTube result, so it can be a different version of the song.
-- **YouTube can say no.** It may restrict playback by video, region, or server IP. Live streams and videos that require signing in are not supported.
+- **Spotify audio is a best match, not the original.** Metadata comes from Spotify, but the sound comes from the first YouTube result that plays, so you might get a different version of the song.
+- **YouTube can say no.** It may block playback based on the video, region, or your server's IP. Live streams and sign-in-only videos aren't supported.
 
-Every source is a separate crate behind one `Provider` trait, so [adding another](CONTRIBUTING.md#add-a-provider) does not mean rewriting the server.
+Every source is a separate crate behind one `Provider` trait, so [adding a new one](CONTRIBUTING.md#add-a-provider) won't have you rewriting the server.
 
 ## 🚧 Not there yet
 
@@ -163,30 +163,32 @@ Version 0.1 is honest about itself:
 - Playlist metadata is available through the native API for all four sources.
   Streaming and Lavalink still operate on single tracks. No album loading or public search API.
 - No transcoding or seeking. You get the source file as is.
-- Not a full Lavalink server: it loads and decodes tracks but does not play them in Discord.
+- Not a full Lavalink server yet: it loads and decodes tracks, but can't play them in Discord.
 
 ## 🛠️ Still building
 
-Volna already does the main thing: it takes a link and gives you music. But there is much more on the drawing board.
+Volna already turns links into music. We're nowhere near done.
 
-- 🌋 **A full Lavalink alternative**, ideally drop-in: change the server address and your bot never notices
-- 🔎 **Search, albums and playlist playback**
-- ⏩ **Seeking** with byte-range requests
-- 🎯 **Sharper Spotify matching** by duration and ISRC, so you get the song and not a one-hour loop of it
-- 🔑 **Authorization** and a **credential store** for source accounts
+**On the roadmap:**
+
+- 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
+- 🔎 **Search, albums, and playlist playback**
+- ⏩ **Seeking** via byte-range requests
+- 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
+- 🔑 **Auth**, plus a **credential store** for your source accounts
 - 🧩 **Sharding**
 - 📊 **Prometheus metrics**
-- 🕵️ **Outbound proxy support**, for when a source dislikes your server's IP
-- 🎧 **More services.** As many more as we can manage
+- 🕵️ **Outbound proxy support**, for when a source takes a dislike to your server's IP
+- 🎧 **More sources.** The more, the merrier.
 - ⚡ **Re-encoding**, preferably zero-copy (as far as physics lets us)
 
-### 🤝 Lend a hand
+### 🤝 Contributing
 
-We don't pretend everything is perfect. Some features are missing, some solutions could be more elegant, and somewhere there is surely a bug waiting for exactly your link.
+Volna isn't perfect, and we won't pretend it is. There are features to build, rough edges to sand down, and almost certainly a link out there that will break it.
 
-So all kinds of help count. Add the source you listen to. Rewrite the part that hurts to look at. Tell us what broke and on which track. Suggest something we haven't thought of. Even a fixed typo makes the project better.
+Found that link? Open an issue. Want your favorite service supported? Write a provider. Think we got something wrong? Show us a better way. Big rewrites, small fixes, wild ideas, and typo patrol are all welcome.
 
-Getting started is easy: each source lives in its own crate, and [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test everything.
+Each source lives in its own crate, so you can jump in without learning the whole codebase first. [CONTRIBUTING.md](CONTRIBUTING.md) will get you up and running.
 
 ## ⚙️ Configuration
 
