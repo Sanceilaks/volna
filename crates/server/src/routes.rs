@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
+    middleware,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -43,6 +44,7 @@ pub(crate) fn router(providers: Providers, metadata_cache: Option<MetadataCache>
         .route("/", get(ydls::download).head(stream::head))
         .route("/{*path}", get(ydls::download).head(stream::head))
         .with_state(state)
+        .layer(middleware::from_fn(crate::http_log::log_request))
 }
 
 async fn not_implemented() -> Response {
@@ -86,6 +88,20 @@ pub(crate) fn resolve_failure(error: ResolveError) -> Response {
         ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
         ResolveError::NotImplemented => StatusCode::NOT_IMPLEMENTED,
     };
+
+    if status.is_server_error() {
+        log::warn!(
+            "volna.resolve.failed error={} status={}",
+            error.code(),
+            status.as_u16()
+        );
+    } else {
+        log::debug!(
+            "volna.resolve.failed error={} status={}",
+            error.code(),
+            status.as_u16()
+        );
+    }
 
     failure(status, error.code())
 }

@@ -41,6 +41,15 @@ pub(crate) enum Protocol {
     Hls,
 }
 
+impl Protocol {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Progressive => "progressive",
+            Self::Hls => "hls",
+        }
+    }
+}
+
 /// Reads a track payload into metadata and ranked representations.
 pub(crate) fn track_from_payload(bytes: &[u8], api_base: &Url) -> Result<Track, Failure> {
     let wire: Wire = serde_json::from_slice(bytes).map_err(|err| {

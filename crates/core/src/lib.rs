@@ -3,9 +3,11 @@
 //! [`Providers`] routes URLs to registered adapters. Each adapter owns its URL
 //! matching and credential policy. HTTP response formats belong to the server.
 
+mod log_url;
 mod provider;
 mod stream;
 
+pub use log_url::loggable_url;
 pub use provider::{MetadataFuture, MetadataIdentity, Provider, Providers};
 pub use stream::{AudioStream, OpenAudioFuture};
 

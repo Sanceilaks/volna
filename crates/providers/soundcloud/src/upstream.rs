@@ -170,6 +170,7 @@ async fn client_id(
     if let Some(current) = cached(cached_id)
         && rejected.is_none_or(|old| current != old)
     {
+        log::debug!("soundcloud.client_id.finished source=cache");
         return Ok(current);
     }
     let id = client_id::download(web, web_base).await?;
@@ -200,6 +201,7 @@ async fn get_api(api: &reqwest::Client, api_base: &Url, url: Url) -> Result<Vec<
         );
         return Err(Failure::Unavailable);
     }
+    let path = url.path().to_owned();
     let response = api
         .get(url)
         .header(ACCEPT, "application/json")
@@ -208,11 +210,14 @@ async fn get_api(api: &reqwest::Client, api_base: &Url, url: Url) -> Result<Vec<
         .map_err(api_transport)?;
     let status = response.status();
     if !status.is_success() {
-        log_api_status(status);
+        log_api_status(&path, status);
         let _ = read_limited(response, API_LIMIT, api_transport).await;
         return Err(api_status(status));
     }
-    log::debug!("soundcloud.api.finished status={}", status.as_u16());
+    log::debug!(
+        "soundcloud.api.finished path={path} status={}",
+        status.as_u16()
+    );
     read_limited(response, API_LIMIT, api_transport).await
 }
 
@@ -225,12 +230,15 @@ fn api_status(status: reqwest::StatusCode) -> Failure {
     }
 }
 
-fn log_api_status(status: reqwest::StatusCode) {
+fn log_api_status(path: &str, status: reqwest::StatusCode) {
     if matches!(status.as_u16(), 401 | 403 | 404) {
-        log::debug!("soundcloud.api.finished status={}", status.as_u16());
+        log::debug!(
+            "soundcloud.api.finished path={path} status={}",
+            status.as_u16()
+        );
     } else {
         log::warn!(
-            "soundcloud.api.failed reason=status status={}",
+            "soundcloud.api.failed reason=status path={path} status={}",
             status.as_u16()
         );
     }

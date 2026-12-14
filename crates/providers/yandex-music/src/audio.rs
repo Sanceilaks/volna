@@ -142,9 +142,13 @@ impl YandexMusic {
 
         let content_type = audio_mime(response.headers().get(CONTENT_TYPE), codec);
         let content_length = response.content_length();
-        log::debug!(
-            "yandex.music.audio.opened codec={} status={}",
+        let length_field = content_length
+            .map(|bytes| bytes.to_string())
+            .unwrap_or_else(|| "-".into());
+        log::info!(
+            "yandex.music.audio.opened codec={} mime={} length={length_field} status={}",
             codec.as_str(),
+            content_type.essence_str(),
             status.as_u16()
         );
 

@@ -5,6 +5,7 @@
 //! `VOLNA_REDIS_URL` enables the metadata cache when Redis answers at startup.
 
 mod cache;
+mod http_log;
 mod lavalink;
 mod routes;
 mod stream;

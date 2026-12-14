@@ -61,10 +61,22 @@ impl YandexMusic {
     ) -> Result<volna_core::Metadata, ResolveError> {
         // A path that is not a track never reaches the catalog, so it does not need a token.
         let link = TrackLink::parse(url).map_err(Failure::into_resolve)?;
+        log::debug!("yandex.music.track.started id={}", link.track_id());
         let authorization = authorization(credential)?;
-        self.fetch_track(authorization, &link)
+        let metadata = self
+            .fetch_track(authorization, &link)
             .await
-            .map_err(Failure::into_resolve)
+            .map_err(Failure::into_resolve)?;
+        let duration = metadata
+            .duration_ms
+            .map(|ms| ms.to_string())
+            .unwrap_or_else(|| "-".into());
+        log::info!(
+            "yandex.music.track.resolved id={} duration_ms={duration} title={}",
+            metadata.id,
+            metadata.title
+        );
+        Ok(metadata)
     }
 
     async fn open(
@@ -73,6 +85,7 @@ impl YandexMusic {
         credential: Option<&HeaderValue>,
     ) -> Result<AudioStream, ResolveError> {
         let link = TrackLink::parse(url).map_err(Failure::into_resolve)?;
+        log::debug!("yandex.music.audio.started id={}", link.track_id());
         let authorization = authorization(credential)?;
         self.open_track(authorization, &link)
             .await

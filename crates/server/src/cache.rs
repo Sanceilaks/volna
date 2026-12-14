@@ -11,7 +11,7 @@ use axum::http::HeaderMap;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use volna_core::{Metadata, MetadataIdentity, Providers, ResolveError};
+use volna_core::{Metadata, MetadataIdentity, Providers, ResolveError, loggable_url};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(600);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -87,13 +87,15 @@ pub(crate) async fn cached_metadata(
     };
     let identity = providers.metadata_identity(input, headers)?;
     let key = redis_key(&identity);
+    let url = cached_url(&identity);
     if let Some(metadata) = cache.get(&key).await {
-        log::debug!("volna.metadata.cache state=hit url={}", identity.url());
+        log::debug!("volna.metadata.cache state=hit url={url}");
         return Ok(metadata);
     }
+    log::debug!("volna.metadata.cache state=miss url={url}");
     let metadata = providers.metadata(input, headers).await?;
     if cache.put(&key, &metadata).await {
-        log::debug!("volna.metadata.cache state=store url={}", identity.url());
+        log::debug!("volna.metadata.cache state=store url={url}");
     }
     Ok(metadata)
 }
@@ -186,6 +188,12 @@ fn redis_host(raw: &str) -> String {
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| "-".to_owned())
+}
+
+fn cached_url(identity: &MetadataIdentity) -> String {
+    url::Url::parse(identity.url())
+        .map(|url| loggable_url(&url))
+        .unwrap_or_else(|_| identity.url().to_owned())
 }
 
 fn redis_key(identity: &MetadataIdentity) -> String {

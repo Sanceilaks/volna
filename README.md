@@ -13,7 +13,7 @@ Set `VOLNA_BIND` to change the listen address. The local binary defaults to `127
 
 Set `VOLNA_REDIS_URL` to remember successful metadata lookups. Volna stores them only when Redis answers at startup. Each entry lives for `VOLNA_METADATA_TTL_SECS` seconds, which defaults to 600. `0` leaves Redis unused. The Redis key is a hash of the track scheme, host, path, and caller credential, so the credential itself is not stored. Query strings are not part of the hash. Audio is not stored: a Yandex or SoundCloud file URL is created for that download and is not reused. If Redis is unset or does not answer, each metadata lookup is read from the source.
 
-The default log level is `info`. Set `RUST_LOG` to change the filter, for example `RUST_LOG=volna=debug`. In Docker, pass it with `-e RUST_LOG=warn`.
+The default log level is `info`. Each request logs the method, path, source URL, and status. Set `RUST_LOG` to change the filter. The HTTP binary target is `volna`. Provider crates use underscores: `RUST_LOG=info,volna=debug,volna_soundcloud=debug,volna_yandex_music=debug`. In Docker, pass it with `-e 'RUST_LOG=warn'`.
 
 ### Docker
 

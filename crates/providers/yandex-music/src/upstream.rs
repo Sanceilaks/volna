@@ -78,19 +78,26 @@ impl YandexMusic {
             .map_err(transport_failure)?;
 
         let status = response.status();
+        let track_id = link.track_id();
         if !status.is_success() {
             if matches!(status.as_u16(), 401 | 403 | 404) {
-                log::debug!("yandex.music.track.finished status={}", status.as_u16());
+                log::debug!(
+                    "yandex.music.track.finished id={track_id} status={}",
+                    status.as_u16()
+                );
             } else {
                 log::warn!(
-                    "yandex.music.track.failed reason=status status={}",
+                    "yandex.music.track.failed reason=status id={track_id} status={}",
                     status.as_u16()
                 );
             }
             let _ = read_limited(response, MAX_BODY, transport_failure).await;
             return Err(status_failure(status));
         }
-        log::debug!("yandex.music.track.finished status={}", status.as_u16());
+        log::debug!(
+            "yandex.music.track.finished id={track_id} status={}",
+            status.as_u16()
+        );
 
         let body = read_limited(response, MAX_BODY, transport_failure).await?;
         track_from_payload(&body)

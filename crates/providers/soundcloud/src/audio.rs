@@ -61,17 +61,22 @@ impl Attempt {
 impl SoundCloud {
     pub(super) async fn open_resolved(&self, resolved: Resolved) -> Result<AudioStream, Failure> {
         if resolved.track.candidates.is_empty() {
-            return Err(if resolved.track.blocked {
-                Failure::Unavailable
-            } else {
-                Failure::NotFound
-            });
+            if resolved.track.blocked {
+                log::warn!("soundcloud.audio.failed reason=no_candidate blocked=true");
+                return Err(Failure::Unavailable);
+            }
+            log::debug!("soundcloud.audio.failed reason=no_candidate blocked=false");
+            return Err(Failure::NotFound);
         }
 
         let mut deferred = Vec::new();
         let mut encrypted = false;
         for (index, candidate) in resolved.track.candidates.iter().enumerate() {
             if candidate.preview {
+                log::debug!(
+                    "soundcloud.audio.deferred reason=preview protocol={}",
+                    candidate.protocol.as_str()
+                );
                 deferred.push(index);
                 continue;
             }
@@ -80,7 +85,10 @@ impl SoundCloud {
                 .await
             {
                 Ok(audio) => return Ok(audio),
-                Err(Attempt::Missing) => {}
+                Err(Attempt::Missing) => log::debug!(
+                    "soundcloud.audio.skipped reason=missing protocol={}",
+                    candidate.protocol.as_str()
+                ),
                 Err(Attempt::Preview) => deferred.push(index),
                 Err(Attempt::Encrypted) => encrypted = true,
                 Err(Attempt::Failed(err)) => return Err(err),
@@ -93,7 +101,10 @@ impl SoundCloud {
                 .await
             {
                 Ok(audio) => return Ok(audio),
-                Err(Attempt::Missing | Attempt::Preview) => {}
+                Err(Attempt::Missing | Attempt::Preview) => log::debug!(
+                    "soundcloud.audio.skipped reason=missing protocol={}",
+                    candidate.protocol.as_str()
+                ),
                 Err(Attempt::Encrypted) => encrypted = true,
                 Err(Attempt::Failed(err)) => return Err(err),
             }
@@ -111,6 +122,12 @@ impl SoundCloud {
         candidate: &Candidate,
         accept_preview: bool,
     ) -> Result<AudioStream, Attempt> {
+        log::debug!(
+            "soundcloud.audio.trying protocol={} mime={} preview={}",
+            candidate.protocol.as_str(),
+            candidate.mime.essence_str(),
+            candidate.preview
+        );
         let located = self.locate(secret, candidate).await?;
         if !accept_preview && preview_location(&located) {
             return Err(Attempt::Preview);
@@ -164,13 +181,20 @@ impl SoundCloud {
         let status = response.status().as_u16();
         let mime = response_mime(response.headers(), fallback);
         let length = response.content_length();
-        log::debug!("soundcloud.audio.opened protocol=progressive status={status}");
+        let length_field = length
+            .map(|bytes| bytes.to_string())
+            .unwrap_or_else(|| "-".into());
+        log::info!(
+            "soundcloud.audio.opened protocol=progressive mime={} length={length_field} status={status}",
+            mime.essence_str()
+        );
         let chunks = response.bytes_stream().map(audio_chunk);
         Ok(AudioStream::new(mime, length, chunks))
     }
 
     async fn open_hls(&self, playlist_url: Url, fallback: &Mime) -> Result<AudioStream, Attempt> {
         let mut pieces = VecDeque::from(self.hls_pieces(playlist_url).await?);
+        log::debug!("soundcloud.audio.playlist pieces={}", pieces.len());
         let Some(first) = pieces.pop_front() else {
             return Err(Attempt::Missing);
         };
@@ -179,7 +203,10 @@ impl SoundCloud {
             .map_err(Attempt::from_failure)?;
         let status = response.status().as_u16();
         let mime = response_mime(response.headers(), fallback);
-        log::debug!("soundcloud.audio.opened protocol=hls status={status}");
+        log::info!(
+            "soundcloud.audio.opened protocol=hls mime={} status={status}",
+            mime.essence_str()
+        );
         // The segment reader outlives this call, so it keeps its own client handle.
         let current = Box::pin(response.bytes_stream());
         let chunks = segment_stream(self.media.clone(), pieces, current);

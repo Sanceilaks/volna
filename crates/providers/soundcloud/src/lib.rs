@@ -19,7 +19,7 @@ use std::sync::Mutex;
 
 use http::HeaderValue;
 use url::Url;
-use volna_core::{AudioStream, MetadataFuture, OpenAudioFuture, Provider};
+use volna_core::{AudioStream, MetadataFuture, OpenAudioFuture, Provider, loggable_url};
 
 use crate::audio::Resolved;
 use crate::error::Failure;
@@ -85,6 +85,10 @@ impl SoundCloud {
 
     async fn resolve(&self, url: &Url) -> Result<Resolved, Failure> {
         let target = Target::parse(url)?;
+        let started = Url::parse(&target.page)
+            .map(|page| loggable_url(&page))
+            .unwrap_or_else(|_| loggable_url(url));
+        log::debug!("soundcloud.resolve.started url={started}");
         let Self {
             api,
             web,
@@ -102,6 +106,17 @@ impl SoundCloud {
         })
         .await?;
         let track = track_from_payload(&bytes, api_base)?;
+        let duration = track
+            .metadata
+            .duration_ms
+            .map(|ms| ms.to_string())
+            .unwrap_or_else(|| "-".into());
+        log::info!(
+            "soundcloud.track.resolved id={} duration_ms={duration} candidates={} title={}",
+            track.metadata.id,
+            track.candidates.len(),
+            track.metadata.title
+        );
         Ok(Resolved {
             track,
             secret: target.secret,

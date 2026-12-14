@@ -52,7 +52,7 @@ pub(super) async fn download(web: &reqwest::Client, web_base: &Url) -> Result<St
             Err(err) => return Err(err),
         };
         if let Some(id) = find_client_id(&body) {
-            log::debug!("soundcloud.client_id.finished");
+            log::debug!("soundcloud.client_id.finished source=page");
             return Ok(id);
         }
     }
