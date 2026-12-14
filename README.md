@@ -143,6 +143,10 @@ Redis is optional and caches metadata only. Tokens are not stored.
 - [API reference](docs/api.md): endpoints, supported links, errors
 - [Contributing](CONTRIBUTING.md): building, testing, adding a provider
 
+## Related project
+
+[Acoola Music Bot](https://github.com/Sanceilaks/acoola-music-bot) is a music plugin for Sharkord voice channels. It supports YDLS-compatible streaming servers; see its documentation for configuration. Volna is a separate project, not a required dependency.
+
 ## 📄 License
 
 [WTFPL v2](LICENSE). Do what the fuck you want.
