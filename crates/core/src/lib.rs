@@ -1,11 +1,13 @@
-//! Shared metadata types and the contract implemented by Volna's media providers.
+//! Shared metadata, audio streaming, and provider contracts.
 //!
 //! [`Providers`] routes URLs to registered adapters. Each adapter owns its URL
 //! matching and credential policy. HTTP response formats belong to the server.
 
 mod provider;
+mod stream;
 
-pub use provider::{MetadataFuture, Provider, Providers};
+pub use provider::{MetadataFuture, MetadataIdentity, Provider, Providers};
+pub use stream::{AudioStream, OpenAudioFuture};
 
 use serde::Serialize;
 
@@ -47,7 +49,9 @@ pub struct Metadata {
     pub artwork_url: Option<String>,
 }
 
-/// Failures reported during provider selection or metadata resolution.
+/// Failures reported while selecting a provider or opening a media operation.
+///
+/// `Display` prints the same public code the HTTP API returns.
 #[derive(Debug)]
 pub enum ResolveError {
     /// The input is not a supported kind of HTTP URL.
@@ -58,6 +62,40 @@ pub enum ResolveError {
     CredentialsRequired(&'static str),
     /// The supplied credential is malformed. The payload is a public error code.
     InvalidCredentials(&'static str),
-    /// The selected provider has yet to implement metadata resolution.
+    /// The source refused the caller-supplied credential. The payload is a public error code.
+    RejectedCredentials(&'static str),
+    /// The provider recognized the source, but not this path. The payload is a public error code.
+    UnsupportedPath(&'static str),
+    /// The source has no media item for the URL. The payload is a public error code.
+    NotFound(&'static str),
+    /// The source was unreachable or returned a payload the provider cannot use.
+    /// The payload is a public error code.
+    Upstream(&'static str),
+    /// The selected provider has yet to implement the requested operation.
     NotImplemented,
 }
+
+impl ResolveError {
+    /// Machine-readable code the HTTP API returns for this failure.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "invalid_url",
+            Self::UnsupportedSource => "unsupported_source",
+            Self::CredentialsRequired(code)
+            | Self::InvalidCredentials(code)
+            | Self::RejectedCredentials(code)
+            | Self::UnsupportedPath(code)
+            | Self::NotFound(code)
+            | Self::Upstream(code) => code,
+            Self::NotImplemented => "not_implemented",
+        }
+    }
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code())
+    }
+}
+
+impl std::error::Error for ResolveError {}

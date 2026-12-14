@@ -11,13 +11,24 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
+base64 = "0.22"
+cesu8 = "1"
 env_logger.workspace = true
 log.workspace = true
+redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
 serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
+url.workspace = true
 volna-core.workspace = true
 volna-soundcloud.workspace = true
 volna-yandex-music.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

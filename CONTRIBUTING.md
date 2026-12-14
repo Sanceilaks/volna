@@ -15,6 +15,8 @@ Add a crate under `crates/providers/`, include it in the workspace, and implemen
 
 Give each provider a reusable HTTP client with connection pooling, timeouts, and redirect limits. Resolve metadata without downloading the media payload. Stream media with backpressure and stop reading when the client disconnects. Measure performance changes with a release build.
 
+Implement `Provider::open_audio` to enable audio delivery. Resolve the requested track and open the upstream body before returning `AudioStream`. Supply the MIME type and an exact byte length if available. Move the upstream reader into the returned stream so dropping the downstream body releases it. Report startup failures through `ResolveError` and transport failures as errors in the byte stream.
+
 ## API contracts
 
 - **Lavalink v4.** Follow the specifications for `loadtracks`, track encoding, sessions, WebSocket events, and player controls. Compatibility with Discord music bots requires Discord voice support. [REST API](https://lavalink.dev/api/rest) · [WebSocket API](https://lavalink.dev/api/websocket)
@@ -25,6 +27,6 @@ Test network adapters with local fixtures or a mock server. Keep tokens and temp
 
 ## Agent skills
 
-The Rust skills from `github-cringe` are vendored under `.agents/skills/` for Codex to use in this repository. See [skills-lock.json](skills-lock.json) for the revision and skill list, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the license.
+The Rust skills are vendored under `.agents/skills/` to use in this repository. See [skills-lock.json](skills-lock.json) for the revision and skill list, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the license.
 
 Use English for repository documentation, code comments, log messages, and user-facing strings.

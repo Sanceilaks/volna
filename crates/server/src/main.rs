@@ -2,8 +2,13 @@
 //!
 //! `VOLNA_BIND` selects the listen address. Local execution defaults to loopback
 //! and the Docker image sets its own address to listen inside the container.
+//! `VOLNA_REDIS_URL` enables the metadata cache when Redis answers at startup.
 
+mod cache;
+mod lavalink;
 mod routes;
+mod stream;
+mod ydls;
 
 use std::{env, error::Error};
 
@@ -18,13 +23,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .try_init()?;
 
     let bind = env::var("VOLNA_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let metadata_cache = cache::open_metadata_cache().await?;
     let listener = TcpListener::bind(&bind).await?;
     log::info!("Volna listening on {}", listener.local_addr()?);
     let mut providers = Providers::default();
-    providers.register(SoundCloud);
-    providers.register(YandexMusic);
+    providers.register(SoundCloud::new());
+    providers.register(YandexMusic::new());
 
-    axum::serve(listener, routes::router(providers))
+    axum::serve(listener, routes::router(providers, metadata_cache))
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())

@@ -11,5 +11,4 @@
 
 ## External issue-tracker and repository links
 
-- Open YouTrack and GitLab links through their configured MCP integrations first.
 - Use a browser only if the relevant integration is unavailable, cannot access the target, or does not support the required operation. State the reason for the fallback.

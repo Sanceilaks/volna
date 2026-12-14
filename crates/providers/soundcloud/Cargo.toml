@@ -6,10 +6,20 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
+futures-util.workspace = true
 http.workspace = true
-regex.workspace = true
+log.workspace = true
+m3u8-rs = "6"
+mime.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+serde.workspace = true
+serde_json.workspace = true
 url.workspace = true
 volna-core.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "time"] }
 
 [lints]
 workspace = true

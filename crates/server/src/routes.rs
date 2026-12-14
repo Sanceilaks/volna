@@ -12,34 +12,37 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use volna_core::{Providers, ResolveError};
 
-/// Registers the native API and the reserved Lavalink and ydls entry points.
+use crate::{cache, cache::MetadataCache, lavalink, stream, ydls};
+
+pub(crate) struct AppState {
+    pub(crate) providers: Providers,
+    pub(crate) metadata_cache: Option<MetadataCache>,
+}
+
+/// Registers the native and compatible HTTP APIs.
 ///
 /// The health probe reports that the HTTP process can answer requests. It
 /// performs no upstream network calls.
-pub fn router(providers: Providers) -> Router {
+pub(crate) fn router(providers: Providers, metadata_cache: Option<MetadataCache>) -> Router {
+    let state = Arc::new(AppState {
+        providers,
+        metadata_cache,
+    });
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/v1/metadata", get(metadata))
+        .route("/api/v1/stream", get(stream::audio).head(stream::head))
         .route("/version", get(|| async { env!("CARGO_PKG_VERSION") }))
-        .route("/v4/loadtracks", get(not_implemented))
+        .route("/v4/loadtracks", get(lavalink::load_tracks))
+        .route("/v4/decodetrack", get(lavalink::decode_track))
+        .route(
+            "/v4/decodetracks",
+            axum::routing::post(lavalink::decode_tracks),
+        )
         .route("/v4/websocket", get(not_implemented))
-        .route("/", get(not_implemented))
-        .route("/{*path}", get(ydls_path))
-        .with_state(Arc::new(providers))
-}
-
-/// Recognizes the two ydls path shapes before format and option parsing exists.
-async fn ydls_path(uri: axum::http::Uri) -> Response {
-    // ydls embeds a raw URL after an optional format segment. Keep the path
-    // intact so its scheme separator survives detection.
-    let path = uri.path().trim_start_matches('/');
-    let is_url = |value: &str| value.starts_with("https://") || value.starts_with("http://");
-
-    if is_url(path) || path.split_once('/').is_some_and(|(_, url)| is_url(url)) {
-        return not_implemented().await;
-    }
-
-    failure(StatusCode::NOT_FOUND, "not_found")
+        .route("/", get(ydls::download).head(stream::head))
+        .route("/{*path}", get(ydls::download).head(stream::head))
+        .with_state(state)
 }
 
 async fn not_implemented() -> Response {
@@ -47,26 +50,44 @@ async fn not_implemented() -> Response {
 }
 
 #[derive(Deserialize)]
-struct MetadataQuery {
-    url: String,
+pub(crate) struct MediaQuery {
+    pub(crate) url: String,
 }
 
 /// Delegates the lookup to the provider registry and renders the HTTP response.
 async fn metadata(
-    State(providers): State<Arc<Providers>>,
-    Query(query): Query<MetadataQuery>,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> Response {
-    match providers.metadata(&query.url, &headers).await {
+    match cache::cached_metadata(
+        &state.providers,
+        state.metadata_cache.as_ref(),
+        &query.url,
+        &headers,
+    )
+    .await
+    {
         Ok(metadata) => Json(metadata).into_response(),
-        Err(ResolveError::InvalidUrl) => failure(StatusCode::BAD_REQUEST, "invalid_url"),
-        Err(ResolveError::UnsupportedSource) => {
-            failure(StatusCode::BAD_REQUEST, "unsupported_source")
-        }
-        Err(ResolveError::CredentialsRequired(code)) => failure(StatusCode::UNAUTHORIZED, code),
-        Err(ResolveError::InvalidCredentials(code)) => failure(StatusCode::BAD_REQUEST, code),
-        Err(ResolveError::NotImplemented) => not_implemented().await,
+        Err(error) => resolve_failure(error),
     }
+}
+
+pub(crate) fn resolve_failure(error: ResolveError) -> Response {
+    let status = match &error {
+        ResolveError::InvalidUrl
+        | ResolveError::UnsupportedSource
+        | ResolveError::InvalidCredentials(_)
+        | ResolveError::UnsupportedPath(_) => StatusCode::BAD_REQUEST,
+        ResolveError::CredentialsRequired(_) | ResolveError::RejectedCredentials(_) => {
+            StatusCode::UNAUTHORIZED
+        }
+        ResolveError::NotFound(_) => StatusCode::NOT_FOUND,
+        ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
+        ResolveError::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+    };
+
+    failure(status, error.code())
 }
 
 #[derive(Serialize)]
@@ -75,6 +96,63 @@ struct ErrorBody {
     error: &'static str,
 }
 
-fn failure(status: StatusCode, error: &'static str) -> Response {
+pub(crate) fn failure(status: StatusCode, error: &'static str) -> Response {
     (status, Json(ErrorBody { error })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use volna_core::Providers;
+    use volna_yandex_music::YandexMusic;
+
+    use super::router;
+
+    async fn error_body(uri: &str) -> (StatusCode, String) {
+        let mut providers = Providers::default();
+        providers.register(YandexMusic::new());
+        let response = router(providers, None)
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
+        )
+    }
+
+    #[tokio::test]
+    async fn yandex_album_path_is_a_bad_request() {
+        let (status, body) =
+            error_body("/api/v1/metadata?url=https%3A%2F%2Fmusic.yandex.ru%2Falbum%2F10").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, r#"{"error":"yandex_unsupported_path"}"#);
+    }
+
+    #[tokio::test]
+    async fn yandex_track_without_a_token_is_unauthorized() {
+        let (status, body) = error_body(
+            "/api/v1/metadata?url=https%3A%2F%2Fmusic.yandex.ru%2Falbum%2F10%2Ftrack%2F20",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, r#"{"error":"yandex_token_required"}"#);
+    }
 }

@@ -3,7 +3,10 @@ use std::{future::Future, pin::Pin};
 use http::HeaderMap;
 use url::Url;
 
-use crate::{Metadata, ResolveError};
+use crate::{
+    Metadata, ResolveError,
+    stream::{AudioStream, OpenAudioFuture},
+};
 
 /// A provider operation that Axum can await on a multithreaded runtime.
 ///
@@ -12,7 +15,7 @@ use crate::{Metadata, ResolveError};
 pub type MetadataFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Metadata, ResolveError>> + Send + 'a>>;
 
-/// Adapter for a source of media metadata.
+/// Adapter for a source of media metadata and audio.
 ///
 /// # Examples
 ///
@@ -72,6 +75,25 @@ pub trait Provider: Send + Sync {
         url: &'a Url,
         credential: Option<&'a http::HeaderValue>,
     ) -> MetadataFuture<'a>;
+
+    /// Opens an encoded audio stream for a URL accepted by [`Self::supports`].
+    ///
+    /// Validate credentials, resolve the audio representation, and open the
+    /// source before returning success. The returned stream owns the source
+    /// reader and yields bytes as the consumer polls it.
+    ///
+    /// # Errors
+    ///
+    /// Opening errors are returned as [`ResolveError`]. Once opened, read
+    /// errors are delivered through the stream. The default reports
+    /// [`ResolveError::NotImplemented`].
+    fn open_audio<'a>(
+        &'a self,
+        _url: &'a Url,
+        _credential: Option<&'a http::HeaderValue>,
+    ) -> OpenAudioFuture<'a> {
+        Box::pin(async { Err(ResolveError::NotImplemented) })
+    }
 }
 
 /// Registry of the providers enabled by the application.
@@ -102,6 +124,54 @@ impl Providers {
         input: &str,
         headers: &HeaderMap,
     ) -> Result<Metadata, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .metadata(&url, provider_credential(provider, headers))
+            .await
+    }
+
+    /// Identity of a metadata lookup after the same URL checks as [`Self::metadata`].
+    ///
+    /// The URL part is the scheme, host, and path. The query string is left out
+    /// because a track lookup does not use it. The credential is the selected
+    /// provider's header value when the caller sent one. Hash that value before
+    /// writing it to a shared cache. This method performs no provider I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same URL and selection errors as [`Self::metadata`].
+    pub fn metadata_identity(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+    ) -> Result<MetadataIdentity, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        let host = url.host_str().unwrap_or("");
+        Ok(MetadataIdentity {
+            url: format!("{}://{host}{}", url.scheme(), url.path()),
+            credential: provider_credential(provider, headers)
+                .map(|value| value.as_bytes().to_vec()),
+        })
+    }
+
+    /// Opens audio from the provider selected for this URL.
+    ///
+    /// # Errors
+    ///
+    /// Applies the same URL validation and provider selection as
+    /// [`Self::metadata`], then returns any error from [`Provider::open_audio`].
+    pub async fn open_audio(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+    ) -> Result<AudioStream, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .open_audio(&url, provider_credential(provider, headers))
+            .await
+    }
+
+    fn select(&self, input: &str) -> Result<(&dyn Provider, Url), ResolveError> {
         let url = Url::parse(input).map_err(|_| ResolveError::InvalidUrl)?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -117,9 +187,81 @@ impl Providers {
             .find(|provider| provider.supports(&url))
             .ok_or(ResolveError::UnsupportedSource)?;
 
-        let credential = provider
-            .credential_header()
-            .and_then(|name| headers.get(name));
-        provider.metadata(&url, credential).await
+        Ok((provider.as_ref(), url))
+    }
+}
+
+/// Scheme, host, and path of a metadata lookup, plus the raw credential header.
+///
+/// The credential bytes are not a cache key. Callers that remember a lookup
+/// in a shared store hash them and discard this value.
+pub struct MetadataIdentity {
+    url: String,
+    credential: Option<Vec<u8>>,
+}
+
+impl MetadataIdentity {
+    /// Track URL without the query string.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Provider credential header for this request, when the caller sent one.
+    pub fn credential(&self) -> Option<&[u8]> {
+        self.credential.as_deref()
+    }
+}
+
+fn provider_credential<'a>(
+    provider: &dyn Provider,
+    headers: &'a HeaderMap,
+) -> Option<&'a http::HeaderValue> {
+    provider
+        .credential_header()
+        .and_then(|name| headers.get(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use http::{HeaderMap, HeaderValue};
+    use url::Url;
+
+    use super::{MetadataFuture, Provider, Providers};
+
+    struct Example;
+
+    impl Provider for Example {
+        fn supports(&self, url: &Url) -> bool {
+            url.host_str() == Some("media.example")
+        }
+
+        fn credential_header(&self) -> Option<&'static str> {
+            Some("x-token")
+        }
+
+        fn metadata<'a>(&'a self, _: &'a Url, _: Option<&'a HeaderValue>) -> MetadataFuture<'a> {
+            Box::pin(async { unreachable!("identity does not fetch metadata") })
+        }
+    }
+
+    #[test]
+    fn metadata_identity_keeps_the_path_and_the_credential_bytes() {
+        let mut providers = Providers::default();
+        providers.register(Example);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-token", HeaderValue::from_static("secret-token"));
+        let identity = providers
+            .metadata_identity(
+                "https://media.example/album/10/track/20?utm=copy#part",
+                &headers,
+            )
+            .expect("identity");
+        assert_eq!(identity.url(), "https://media.example/album/10/track/20");
+        assert_eq!(identity.credential(), Some(b"secret-token".as_slice()));
+
+        let without = providers
+            .metadata_identity("https://media.example/track/20", &HeaderMap::new())
+            .expect("identity");
+        assert_eq!(without.credential(), None);
     }
 }
