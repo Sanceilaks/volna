@@ -1,5 +1,6 @@
 <p align="center">
-  <img src="docs/logo.png" width="480" alt="Volna">
+  <img src="docs/logo.svg#gh-light-mode-only" width="480" alt="Volna">
+  <img src="docs/logo-dark.svg#gh-dark-mode-only" width="480" alt="Volna">
 </p>
 
 <p align="center">
