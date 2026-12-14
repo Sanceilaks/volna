@@ -1,5 +1,8 @@
 //! Set metadata, including track stubs in large sets.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -85,10 +88,29 @@ struct Playlist {
 }
 
 fn playlist_url(url: &Url) -> Result<Option<Url>, Failure> {
-    if matches!(
-        url.host_str(),
-        Some("w.soundcloud.com" | "player.soundcloud.com" | "p.soundcloud.com")
-    ) {
+    static PLAYER_HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:w|player|p)\.soundcloud\.com\z").expect("SoundCloud player host pattern")
+    });
+    static SOURCE_HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:(?:www|m|api|api-v2)\.)?soundcloud\.com\z")
+            .expect("SoundCloud source host pattern")
+    });
+    static WEB_HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:(?:www|m)\.)?soundcloud\.com\z").expect("SoundCloud website host pattern")
+    });
+    static API_HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:api|api-v2)\.soundcloud\.com\z").expect("SoundCloud API host pattern")
+    });
+    static SET_PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A/+[^/]+/sets/[^/]+/*\z").expect("SoundCloud set path pattern")
+    });
+    static API_PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A/+playlists/[0-9]+/*\z").expect("SoundCloud playlist API path pattern")
+    });
+    if url
+        .host_str()
+        .is_some_and(|host| PLAYER_HOST.is_match(host))
+    {
         let Some((_, inner)) = url.query_pairs().find(|(key, _)| key == "url") else {
             return Ok(None);
         };
@@ -97,32 +119,17 @@ fn playlist_url(url: &Url) -> Result<Option<Url>, Failure> {
             || !inner.username().is_empty()
             || inner.password().is_some()
             || inner.port().is_some()
-            || !matches!(
-                inner.host_str(),
-                Some(
-                    "soundcloud.com"
-                        | "www.soundcloud.com"
-                        | "m.soundcloud.com"
-                        | "api.soundcloud.com"
-                        | "api-v2.soundcloud.com"
-                )
-            )
+            || !inner
+                .host_str()
+                .is_some_and(|host| SOURCE_HOST.is_match(host))
         {
             return Err(Failure::UnsupportedPath);
         }
         return playlist_url(&inner);
     }
-    let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
-    let valid = match (url.host_str(), parts.as_slice()) {
-        (
-            Some("soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com"),
-            [user, "sets", title],
-        ) => !user.is_empty() && !title.is_empty(),
-        (Some("api.soundcloud.com" | "api-v2.soundcloud.com"), ["playlists", id]) => {
-            !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
-        }
-        _ => false,
-    };
+    let host = url.host_str().unwrap_or_default();
+    let valid = (WEB_HOST.is_match(host) && SET_PATH.is_match(url.path()))
+        || (API_HOST.is_match(host) && API_PATH.is_match(url.path()));
     if !valid {
         return Ok(None);
     }
@@ -135,6 +142,49 @@ fn playlist_url(url: &Url) -> Result<Option<Url>, Failure> {
 mod tests {
     use super::*;
     use crate::fixture::{Reply, serve};
+
+    #[test]
+    fn matches_only_complete_playlist_hosts_and_paths() {
+        for input in [
+            "https://soundcloud.com/artist/sets/ep",
+            "https://www.soundcloud.com/artist/sets/ep/",
+            "https://m.soundcloud.com/artist/sets/ep?si=copy",
+            "https://api.soundcloud.com/playlists/123",
+            "https://api-v2.soundcloud.com/playlists/123/",
+        ] {
+            assert!(
+                playlist_url(&Url::parse(input).unwrap()).unwrap().is_some(),
+                "{input}"
+            );
+        }
+        for input in [
+            "https://soundcloud.com.evil.example/artist/sets/ep",
+            "https://evilsoundcloud.com/artist/sets/ep",
+            "https://api.soundcloud.com.evil.example/playlists/123",
+            "https://soundcloud.com/artist/sets/",
+            "https://soundcloud.com/artist/sets/ep/extra",
+            "https://soundcloud.com/artist//sets/ep",
+            "https://api.soundcloud.com/playlists/123extra",
+            "https://api.soundcloud.com/playlists/１２３",
+            "https://api.soundcloud.com/playlists/123/extra",
+        ] {
+            assert!(
+                playlist_url(&Url::parse(input).unwrap()).unwrap().is_none(),
+                "{input}"
+            );
+        }
+        for target in [
+            "https://soundcloud.com.evil.example/artist/sets/ep",
+            "https://user:pass@soundcloud.com/artist/sets/ep",
+            "https://soundcloud.com:8443/artist/sets/ep",
+            "ftp://soundcloud.com/artist/sets/ep",
+            "https://w.soundcloud.com/player/",
+        ] {
+            let mut url = Url::parse("https://w.soundcloud.com/player/").unwrap();
+            url.query_pairs_mut().append_pair("url", target);
+            assert!(playlist_url(&url).is_err(), "{target}");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hydrates_stubs_in_playlist_order() {

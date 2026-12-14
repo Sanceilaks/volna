@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/rust-blazingly%20fast%E2%84%A2-orange?logo=rust" alt="Blazingly fast">
   <img src="https://img.shields.io/badge/unsafe-forbidden-success" alt="unsafe forbidden">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-lightgrey" alt="WTFPL"></a>
+  <a href="#nix"><img src="https://img.shields.io/badge/Nix-flake-5277C3?logo=nixos&amp;logoColor=white" alt="Nix flake"></a>
   <a href="https://github.com/Sanceilaks/made-in-russia-badge"><img src="https://raw.githubusercontent.com/Sanceilaks/made-in-russia-badge/main/badges/signal.svg" alt="Made in Russia"></a>
 </p>
 
@@ -67,6 +68,13 @@ yt-dlp отличная консольная утилита. Просто это
 
 ### 🎚️ Выбор формата
 Попроси `m4a`, `mp3` или `flac`, и Volna возьмёт подходящий поток, если он есть у источника. Перекодирования нет: что отдал источник, то ты и получил.
+
+### 📋 Метаданные плейлистов
+Передай ссылку на плейлист в `/api/v1/metadata`, чтобы получить упорядоченный
+массив треков из любого из четырёх источников. Стриминг и Lavalink пока работают
+только с одиночными треками. Поддерживаемые ссылки и ограничения источников,
+включая публичный каталог Spotify Embed, описаны в
+[справочнике API](docs/api.md#playlist-metadata).
 
 ### 🔌 Один сервер, три диалекта
 | Кто ты | Чем пользуешься |
@@ -159,11 +167,7 @@ nix build .          # бинарник в result/bin/volna
 
 ## 🚧 Чего пока нет
 
-Версия 0.1 честно говорит о своих ограничениях:
-
-- Метаданные плейлистов доступны через нативный API для всех четырёх источников.
-  Стриминг и Lavalink пока работают только с одиночными треками. Загрузки альбомов и публичного API поиска нет.
-- Нет перекодирования и перемотки. Ты получаешь исходный файл без изменений.
+- Нет перекодирования и перемотки.
 - Это не полноценный сервер Lavalink: треки он загружает и декодирует, но в Discord не играет.
 
 ## 🛠️ Ещё строим
@@ -173,7 +177,7 @@ Volna уже превращает ссылки в музыку. Но до зав
 **В планах:**
 
 - 🌋 **Drop-in замена Lavalink.** Направь своего бота на Volna, и он не должен заметить разницу.
-- 🔎 **Поиск, альбомы и воспроизведение плейлистов**
+- 🔎 **Поиск и альбомы**
 - ⏩ **Перемотка** через byte-range запросы
 - 🎯 **Более точный подбор для Spotify** по длительности и ISRC, чтобы прилетала песня, а не её часовой луп
 - 🔑 **Авторизация** и **хранилище кредов** для аккаунтов в источниках

@@ -11,6 +11,7 @@ use url::Url;
 use volna_core::{AudioFormat, Metadata, MetadataFuture, OpenAudioFuture, Provider, ResolveError};
 
 const HOST: &str = "open.spotify.com";
+const ID_LENGTH: usize = 22;
 const ORIGIN: &str = "https://open.spotify.com";
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const BAD_RESPONSE: ResolveError = ResolveError::Upstream("spotify_bad_response");
@@ -171,19 +172,37 @@ fn item_id<'a>(url: &'a Url, kind: &str) -> Result<&'a str, ResolveError> {
         Some(prefix) if prefix.starts_with("intl-") || prefix == "embed" => segments.next(),
         _ => first,
     };
-    let id = segments
-        .next()
-        .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    let id = segments.next().filter(|id| valid_id(id));
     if track != Some(kind) || segments.next().is_some() {
         return Err(BAD_PATH);
     }
     id.ok_or(BAD_PATH)
 }
 
+fn valid_id(id: &str) -> bool {
+    id.len() == ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use volna_core::Providers;
+
+    #[test]
+    fn validates_spotify_ids_consistently_for_tracks_and_playlists() {
+        for (id, valid) in [
+            ("4cOdK2wGLETKBW3PvgPWqT", true),
+            ("4cOdK2wGLETKBW3PvgPWq", false),
+            ("4cOdK2wGLETKBW3PvgPWqTT", false),
+            ("4cOdK2wGLETKBW3PvgPWq_", false),
+        ] {
+            assert_eq!(valid_id(id), valid, "{id}");
+            for kind in ["track", "playlist"] {
+                let url = Url::parse(&format!("https://open.spotify.com/{kind}/{id}")).unwrap();
+                assert_eq!(item_id(&url, kind).is_ok(), valid, "{url}");
+            }
+        }
+    }
 
     #[test]
     fn caches_the_same_track_for_share_localized_and_embed_links() {

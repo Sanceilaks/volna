@@ -6,7 +6,7 @@ use serde::Deserialize;
 use url::Url;
 use volna_core::{AudioFormat, Metadata, ResolveError};
 
-pub(super) const BAD_RESPONSE: ResolveError = ResolveError::Upstream("youtube_bad_response");
+use super::BAD_RESPONSE;
 pub(super) const NO_AUDIO: ResolveError = ResolveError::Upstream("youtube_no_audio");
 
 #[derive(Deserialize)]

@@ -6,12 +6,16 @@ use serde_json::Value;
 use url::Url;
 use volna_core::{Metadata, ResolveError};
 
-use super::{YouTube, diagnostics::Request, document, link::valid_video_id};
+use super::{
+    BAD_PATH, BAD_RESPONSE, WEB, YouTube, diagnostics::Request, document, initial_data,
+    link::valid_video_id,
+};
 
-const BAD: ResolveError = ResolveError::Upstream("youtube_bad_response");
-const BAD_PATH: ResolveError = ResolveError::UnsupportedPath("youtube_unsupported_path");
 const BROWSE: &str = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
-const CLIENT_VERSION: &str = "2.20261101.01.00";
+const WEB_CLIENT_VERSION: &str = "2.20261101.01.00";
+const MAX_CONTINUATION_PAGES: usize = 100;
+const MAX_TRACKS: usize = 10_000;
+const MAX_PLAYLIST_ID_LENGTH: usize = 128;
 
 impl YouTube {
     pub(super) async fn resolve_playlist(
@@ -22,41 +26,83 @@ impl YouTube {
             return Ok(None);
         };
         let request = Request::start("-", "playlist");
-        let result = async {
-            let mut endpoint = Url::parse("https://www.youtube.com/playlist").expect("constant URL");
-            endpoint.query_pairs_mut().append_pair("list", &id);
-            let started = Instant::now();
-            let response = self.http.get(endpoint)
-                .header(http::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-                .send().await.map_err(|error| request.transport("playlist", &error))?;
-            let bytes = document(response, request, "playlist", started).await?;
-            let data = initial_data(&String::from_utf8_lossy(&bytes))?;
-            let rows = initial_rows(&data)?;
-            let (mut tracks, mut next) = page(rows)?;
-            let mut seen = HashSet::new();
-            while let Some(token) = next {
-                if seen.len() >= 100 || !seen.insert(token.clone()) {
-                    return Err(BAD);
-                }
-                let started = Instant::now();
-                let response = self.http.post(BROWSE).json(&serde_json::json!({
-                    "context": {"client": {"clientName": "WEB", "clientVersion": CLIENT_VERSION, "hl": "en"}},
-                    "continuation": token
-                })).send().await.map_err(|error| request.transport("playlist", &error))?;
-                let bytes = document(response, request, "playlist", started).await?;
-                let data: Value = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
-                let rows = continuation_rows(&data)?;
-                let (more, continuation) = page(rows)?;
-                tracks.extend(more);
-                if tracks.len() > 10_000 {
-                    return Err(BAD);
-                }
-                next = continuation;
-            }
-            Ok(Some(tracks))
-        }.await;
-        request.finish(result)
+        request
+            .finish(self.playlist_tracks(request, &id).await)
+            .map(Some)
     }
+
+    async fn playlist_tracks(
+        &self,
+        request: Request<'_>,
+        id: &str,
+    ) -> Result<Vec<Metadata>, ResolveError> {
+        let mut page = self.playlist_first_page(request, id).await?;
+        let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            append_tracks(&mut tracks, page.tracks)?;
+            let Some(token) = page.continuation else {
+                return Ok(tracks);
+            };
+            if seen.len() >= MAX_CONTINUATION_PAGES || !seen.insert(token.clone()) {
+                return Err(BAD_RESPONSE);
+            }
+            page = self.playlist_continuation(request, &token).await?;
+        }
+    }
+
+    async fn playlist_first_page(
+        &self,
+        request: Request<'_>,
+        id: &str,
+    ) -> Result<PlaylistPage, ResolveError> {
+        let mut endpoint = Url::parse(WEB).expect("constant YouTube origin");
+        endpoint.set_path("/playlist");
+        endpoint.query_pairs_mut().append_pair("list", id);
+        let bytes = self
+            .playlist_document(request, self.http.get(endpoint))
+            .await?;
+        let data = initial_data(&String::from_utf8_lossy(&bytes))?;
+        page(initial_rows(&data)?)
+    }
+
+    async fn playlist_continuation(
+        &self,
+        request: Request<'_>,
+        token: &str,
+    ) -> Result<PlaylistPage, ResolveError> {
+        let body = serde_json::json!({
+            "context": {"client": {"clientName": "WEB", "clientVersion": WEB_CLIENT_VERSION, "hl": "en"}},
+            "continuation": token
+        });
+        let bytes = self
+            .playlist_document(request, self.http.post(BROWSE).json(&body))
+            .await?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| BAD_RESPONSE)?;
+        page(continuation_rows(&data)?)
+    }
+
+    async fn playlist_document(
+        &self,
+        request: Request<'_>,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<Vec<u8>, ResolveError> {
+        let started = Instant::now();
+        let response = builder
+            .header(http::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .send()
+            .await
+            .map_err(|error| request.transport("playlist", &error))?;
+        document(response, request, "playlist", started).await
+    }
+}
+
+fn append_tracks(tracks: &mut Vec<Metadata>, more: Vec<Metadata>) -> Result<(), ResolveError> {
+    if more.len() > MAX_TRACKS.saturating_sub(tracks.len()) {
+        return Err(BAD_RESPONSE);
+    }
+    tracks.extend(more);
+    Ok(())
 }
 
 fn playlist_id(url: &Url) -> Result<Option<String>, ResolveError> {
@@ -73,7 +119,7 @@ fn playlist_id(url: &Url) -> Result<Option<String>, ResolveError> {
     };
     if ids.next().is_some()
         || id.is_empty()
-        || id.len() > 128
+        || id.len() > MAX_PLAYLIST_ID_LENGTH
         || !id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -81,19 +127,6 @@ fn playlist_id(url: &Url) -> Result<Option<String>, ResolveError> {
         return Err(BAD_PATH);
     }
     Ok(Some(id.into_owned()))
-}
-
-fn initial_data(html: &str) -> Result<Value, ResolveError> {
-    let data = html
-        .split_once("var ytInitialData =")
-        .or_else(|| html.split_once(r#"window["ytInitialData"] ="#))
-        .map(|(_, data)| data.trim_start())
-        .ok_or(BAD)?;
-    serde_json::Deserializer::from_str(data)
-        .into_iter::<Value>()
-        .next()
-        .and_then(Result::ok)
-        .ok_or(BAD)
 }
 
 fn initial_rows(data: &Value) -> Result<&[Value], ResolveError> {
@@ -111,30 +144,23 @@ fn initial_rows(data: &Value) -> Result<&[Value], ResolveError> {
     let tabs = data
         .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
         .and_then(Value::as_array)
-        .ok_or(BAD)?;
-    for tab in tabs {
-        if let Some(sections) = tab
-            .pointer("/tabRenderer/content/sectionListRenderer/contents")
-            .and_then(Value::as_array)
-        {
-            for section in sections {
-                if let Some(items) = section
-                    .pointer("/itemSectionRenderer/contents")
-                    .and_then(Value::as_array)
-                {
-                    for item in items {
-                        if let Some(rows) = item
-                            .pointer("/playlistVideoListRenderer/contents")
-                            .and_then(Value::as_array)
-                        {
-                            return Ok(rows);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Err(BAD)
+        .ok_or(BAD_RESPONSE)?;
+    tabs.iter()
+        .flat_map(|tab| rows_at(tab, "/tabRenderer/content/sectionListRenderer/contents"))
+        .flat_map(|section| rows_at(section, "/itemSectionRenderer/contents"))
+        .find_map(|item| {
+            item.pointer("/playlistVideoListRenderer/contents")?
+                .as_array()
+        })
+        .map(Vec::as_slice)
+        .ok_or(BAD_RESPONSE)
+}
+
+fn rows_at<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 fn continuation_rows(data: &Value) -> Result<&[Value], ResolveError> {
@@ -149,7 +175,7 @@ fn continuation_rows(data: &Value) -> Result<&[Value], ResolveError> {
             })
         })
         .map(Vec::as_slice)
-        .ok_or(BAD)
+        .ok_or(BAD_RESPONSE)
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -168,7 +194,12 @@ fn text(value: &Value) -> Option<String> {
         .filter(|text| !text.trim().is_empty())
 }
 
-fn page(rows: &[Value]) -> Result<(Vec<Metadata>, Option<String>), ResolveError> {
+struct PlaylistPage {
+    tracks: Vec<Metadata>,
+    continuation: Option<String>,
+}
+
+fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
     let mut tracks = Vec::new();
     let mut next = None;
     for row in rows {
@@ -177,49 +208,88 @@ fn page(rows: &[Value]) -> Result<(Vec<Metadata>, Option<String>), ResolveError>
                 .pointer("/continuationEndpoint/continuationCommand/token")
                 .and_then(Value::as_str)
                 .filter(|token| !token.is_empty())
-                .ok_or(BAD)?;
+                .ok_or(BAD_RESPONSE)?;
             if next.replace(token.to_owned()).is_some() {
-                return Err(BAD);
+                return Err(BAD_RESPONSE);
             }
             continue;
         }
-        let Some(video) = row.get("playlistVideoRenderer") else {
-            return Err(BAD);
-        };
-        // Deleted/private entries and live videos do not describe usable tracks.
-        if video.get("isPlayable").and_then(Value::as_bool) == Some(false)
-            || video.get("upcomingEventData").is_some()
-            || video.get("lengthSeconds").is_none()
-        {
-            continue;
+        let video = row.get("playlistVideoRenderer").ok_or(BAD_RESPONSE)?;
+        if let Some(track) = video_metadata(video)? {
+            tracks.push(track);
         }
-        let id = video
-            .get("videoId")
-            .and_then(Value::as_str)
-            .filter(|id| valid_video_id(id))
-            .ok_or(BAD)?;
-        let title = video.get("title").and_then(text).ok_or(BAD)?;
-        let duration_ms = video
-            .get("lengthSeconds")
-            .and_then(Value::as_str)
-            .and_then(|seconds| seconds.parse::<u64>().ok())
-            .and_then(|seconds| seconds.checked_mul(1000))
-            .ok_or(BAD)?;
-        tracks.push(Metadata {
-            id: id.to_owned(),
-            source: "youtube",
-            title,
-            artist: video.get("shortBylineText").and_then(text),
-            duration_ms: Some(duration_ms),
-            artwork_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
-        });
     }
-    Ok((tracks, next))
+    Ok(PlaylistPage {
+        tracks,
+        continuation: next,
+    })
+}
+
+fn video_metadata(video: &Value) -> Result<Option<Metadata>, ResolveError> {
+    // Deleted/private entries and live videos do not describe usable tracks.
+    if video.get("isPlayable").and_then(Value::as_bool) == Some(false)
+        || video.get("upcomingEventData").is_some()
+        || video.get("lengthSeconds").is_none()
+    {
+        return Ok(None);
+    }
+    let id = video
+        .get("videoId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_video_id(id))
+        .ok_or(BAD_RESPONSE)?;
+    let title = video.get("title").and_then(text).ok_or(BAD_RESPONSE)?;
+    let duration_ms = video
+        .get("lengthSeconds")
+        .and_then(Value::as_str)
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .ok_or(BAD_RESPONSE)?;
+    Ok(Some(Metadata {
+        id: id.to_owned(),
+        source: "youtube",
+        title,
+        artist: video.get("shortBylineText").and_then(text),
+        duration_ms: Some(duration_ms),
+        artwork_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enforces_track_limits_on_initial_and_continuation_pages() {
+        let row = serde_json::json!({"playlistVideoRenderer": {
+            "videoId": "Dtbfj8uJyH4", "title": {"simpleText": "Song"}, "lengthSeconds": "90"
+        }});
+        let first = page(&vec![row.clone(); MAX_TRACKS]).unwrap();
+        let mut tracks = Vec::new();
+        append_tracks(&mut tracks, first.tracks).unwrap();
+        assert_eq!(tracks.len(), MAX_TRACKS);
+        assert!(
+            append_tracks(
+                &mut tracks,
+                page(std::slice::from_ref(&row)).unwrap().tracks
+            )
+            .is_err()
+        );
+        assert_eq!(
+            tracks.len(),
+            MAX_TRACKS,
+            "a rejected page must not be appended"
+        );
+        let mut tracks = Vec::new();
+        assert!(
+            append_tracks(
+                &mut tracks,
+                page(&vec![row; MAX_TRACKS + 1]).unwrap().tracks
+            )
+            .is_err()
+        );
+        assert!(tracks.is_empty());
+    }
 
     #[test]
     fn reads_initial_and_continuation_documents_without_loading_related_lists() {
@@ -234,16 +304,16 @@ mod tests {
         for marker in ["var ytInitialData =", r#"window["ytInitialData"] ="#] {
             let html = format!("<script>{marker} {data};</script>");
             let data = initial_data(&html).unwrap();
-            let (tracks, next) = page(initial_rows(&data).unwrap()).unwrap();
-            assert_eq!(tracks[0].id, "Dtbfj8uJyH4");
-            assert!(next.is_none());
+            let page = page(initial_rows(&data).unwrap()).unwrap();
+            assert_eq!(page.tracks[0].id, "Dtbfj8uJyH4");
+            assert!(page.continuation.is_none());
         }
         let continuation = serde_json::json!({"onResponseReceivedActions":[
             {"appendContinuationItemsAction":{"continuationItems":[row]}}
         ]});
-        let (tracks, next) = page(continuation_rows(&continuation).unwrap()).unwrap();
-        assert_eq!(tracks[0].duration_ms, Some(90_000));
-        assert!(next.is_none());
+        let page = page(continuation_rows(&continuation).unwrap()).unwrap();
+        assert_eq!(page.tracks[0].duration_ms, Some(90_000));
+        assert!(page.continuation.is_none());
         assert!(initial_rows(&serde_json::json!({"contents":{}})).is_err());
         assert!(continuation_rows(&serde_json::json!({})).is_err());
         let missing = serde_json::json!({"alerts":[{"alertRenderer":{"type":"ERROR"}}]});
@@ -286,7 +356,10 @@ mod tests {
             {"playlistVideoRenderer":{"videoId":"Dtbfj8uJyH4","title":{"simpleText":"Again"},"lengthSeconds":"123"}},
             {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next-page"}}}}
         ]"#).unwrap();
-        let (tracks, next) = page(&rows).unwrap();
+        let PlaylistPage {
+            tracks,
+            continuation,
+        } = page(&rows).unwrap();
         assert_eq!(
             tracks
                 .iter()
@@ -296,7 +369,7 @@ mod tests {
         );
         assert_eq!(tracks[0].artist.as_deref(), Some("Artist"));
         assert_eq!(tracks[0].duration_ms, Some(123_000));
-        assert_eq!(next.as_deref(), Some("next-page"));
+        assert_eq!(continuation.as_deref(), Some("next-page"));
         assert!(page(&[serde_json::json!({"unexpected": {}})]).is_err());
     }
 }

@@ -4,7 +4,7 @@ use serde::Deserialize;
 use url::Url;
 use volna_core::{Metadata, ResolveError};
 
-use super::{BAD_PATH, BAD_RESPONSE, NOT_FOUND, embed, item_id};
+use super::{BAD_PATH, BAD_RESPONSE, NOT_FOUND, embed, item_id, valid_id};
 
 pub(super) fn playlist_id(url: &Url) -> Result<Option<&str>, ResolveError> {
     if !url
@@ -55,7 +55,7 @@ pub(super) fn metadata(html: &str, id: &str) -> Result<Vec<Metadata>, ResolveErr
             let id = row
                 .uri
                 .strip_prefix("spotify:track:")
-                .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+                .filter(|id| valid_id(id))
                 .ok_or(BAD_RESPONSE)?;
             let title = row.title.trim();
             if title.is_empty() {

@@ -7,6 +7,8 @@ use volna_core::{Metadata, ResolveError};
 
 use super::{YandexMusic, authorization, error::Failure, track::Track, upstream};
 
+const PLAYLIST_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
 impl YandexMusic {
     pub(super) async fn resolve_playlist(
         &self,
@@ -36,7 +38,7 @@ impl YandexMusic {
             }
             let bytes = upstream::read_limited(
                 response,
-                8 * 1024 * 1024,
+                PLAYLIST_BODY_LIMIT,
                 upstream::redacted_transport_failure,
             )
             .await?;
