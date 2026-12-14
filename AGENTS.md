@@ -1,6 +1,6 @@
 # Volna
 
-- Keep repository documentation, code comments, log messages, and user-facing strings in English.
+- Keep repository documentation, code comments, log messages, and user-facing strings in English. `README.ru.md` is the one translation; keep it in step with `README.md`.
 - Respect workspace boundaries. The server registers adapters and handles HTTP protocols. Core owns shared types and selects providers through the registry. Each adapter recognizes its own source URLs, declares and validates its credentials, and handles upstream requests. Dependencies flow from server to providers to core.
 - Consult the specifications linked in [CONTRIBUTING.md](CONTRIBUTING.md) when changing compatibility endpoints. Claim support only for behavior that clients can use.
 - Pass `X-Yandex-Music-Token` only to the Yandex Music adapter for the current request. Keep tokens out of URLs, logs, global state, and shared caches. Validate upstream destinations and redirects before sending credentials.
