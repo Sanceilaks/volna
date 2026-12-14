@@ -23,7 +23,7 @@ docker build -t volna:local .
 
 And keep in mind:
 
-- Write documentation, comments, log messages, and user-facing strings in English.
+- Write documentation, comments, log messages, and user-facing strings in English. `README.ru.md` is the one translation; keep it in step with `README.md`.
 - If you change the HTTP API, update [docs/api.md](docs/api.md) in the same pull request.
 - Only claim support for things clients can actually use.
 - Commit `Cargo.lock` changes, so CI and Docker build the same dependency graph.
