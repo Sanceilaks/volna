@@ -13,11 +13,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-lightgrey" alt="WTFPL"></a>
 </p>
 
+<p align="center">
+  <b>English</b> · <a href="README.ru.md">Русский</a>
+</p>
+
 <h3 align="center">Paste a link. Get the music. No pipes attached.</h3>
 
 <p align="center">
   A blazingly fast™, memory-safe music gateway written in Rust, of course.<br>
-  One HTTP API for everything you would otherwise glue together with subprocesses.
+  Yandex Music, SoundCloud, YouTube and Spotify links behind one HTTP API.
 </p>
 
 <p align="center">
@@ -25,6 +29,7 @@
   <a href="#-features">Features</a> ·
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-sources">Sources</a> ·
+  <a href="#%EF%B8%8F-still-building">Still building</a> ·
   <a href="#-configuration">Configuration</a> ·
   <a href="docs/api.md">API reference</a>
 </p>
@@ -54,7 +59,13 @@ yt-dlp is a great command-line tool. It is just not a service. Volna is: a long-
 No interpreter to boot and no process to spawn per request. Async Rust on Tokio, reused connections, and optional Redis caching for metadata.
 
 ### 🦀 Memory safe
-`unsafe` is forbidden across the whole workspace. Not "discouraged": the compiler refuses to build it.
+`unsafe` is forbidden in all of Volna's own crates. Not "discouraged": the compiler refuses to build it.
+
+### 🎧 Four sources, one API
+Yandex Music, SoundCloud, YouTube and Spotify. Same endpoints, same JSON, same errors. Your code does not care where the link came from.
+
+### 🎚️ Pick a format
+Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the source has one. It never re-encodes, so what you get is what the source served.
 
 ### 🔌 One server, three dialects
 | You are | You use |
@@ -102,6 +113,18 @@ Play it straight away:
 curl -s 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/track' | mpv -
 ```
 
+YouTube works the same way, and you can ask for M4A:
+
+```sh
+curl -o track.m4a 'http://127.0.0.1:8080/m4a/https://www.youtube.com/watch?v=aqz-KE-bpKQ'
+```
+
+So do Spotify track links:
+
+```sh
+curl -o track 'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
+```
+
 Yandex Music links also need your token in the `X-Yandex-Music-Token` header.
 
 ### Nix
@@ -119,12 +142,17 @@ Configuration uses the same environment variables as other installations.
 
 ## 🎧 Sources
 
-| Source | Status |
-| --- | --- |
-| Yandex Music | ✅ Ready |
-| SoundCloud | ✅ Ready |
-| YouTube | Public video links, audio only |
-| Spotify | Public track links with audio from the first playable YouTube result |
+| Source | Links | Token | Audio comes from |
+| --- | --- | --- | --- |
+| Yandex Music | Tracks | Yours | Yandex Music |
+| SoundCloud | Tracks | None | SoundCloud |
+| YouTube | Public videos, including `music.youtube.com` and `youtu.be` | None | YouTube, audio only |
+| Spotify | Public tracks | None | **YouTube**, found by title and artist |
+
+Good to know:
+
+- **Spotify audio is a match, not the original.** Metadata comes from Spotify, sound comes from the first playable YouTube result, so it can be a different version of the song.
+- **YouTube can say no.** It may restrict playback by video, region, or server IP. Live streams and videos that require signing in are not supported.
 
 Every source is a separate crate behind one `Provider` trait, so [adding another](CONTRIBUTING.md#add-a-provider) does not mean rewriting the server.
 
@@ -136,6 +164,29 @@ Version 0.1 is honest about itself:
   Streaming and Lavalink still operate on single tracks. No album loading or public search API.
 - No transcoding or seeking. You get the source file as is.
 - Not a full Lavalink server: it loads and decodes tracks but does not play them in Discord.
+
+## 🛠️ Still building
+
+Volna already does the main thing: it takes a link and gives you music. But there is much more on the drawing board.
+
+- 🌋 **A full Lavalink alternative**, ideally drop-in: change the server address and your bot never notices
+- 🔎 **Search, albums and playlist playback**
+- ⏩ **Seeking** with byte-range requests
+- 🎯 **Sharper Spotify matching** by duration and ISRC, so you get the song and not a one-hour loop of it
+- 🔑 **Authorization** and a **credential store** for source accounts
+- 🧩 **Sharding**
+- 📊 **Prometheus metrics**
+- 🕵️ **Outbound proxy support**, for when a source dislikes your server's IP
+- 🎧 **More services.** As many more as we can manage
+- ⚡ **Re-encoding**, preferably zero-copy (as far as physics lets us)
+
+### 🤝 Lend a hand
+
+We don't pretend everything is perfect. Some features are missing, some solutions could be more elegant, and somewhere there is surely a bug waiting for exactly your link.
+
+So all kinds of help count. Add the source you listen to. Rewrite the part that hurts to look at. Tell us what broke and on which track. Suggest something we haven't thought of. Even a fixed typo makes the project better.
+
+Getting started is easy: each source lives in its own crate, and [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test everything.
 
 ## ⚙️ Configuration
 
@@ -156,6 +207,10 @@ Redis is optional and caches metadata only. Tokens are not stored.
 ## Related project
 
 [Acoola Music Bot](https://github.com/Sanceilaks/acoola-music-bot) is a music plugin for Sharkord voice channels. It supports YDLS-compatible streaming servers; see its documentation for configuration. Volna is a separate project, not a required dependency.
+
+## 🙏 Credits
+
+YouTube support runs the player-script solver from [yt-dlp-ejs](https://github.com/yt-dlp/ejs) inside an embedded QuickJS engine, and follows one of yt-dlp's client profiles. We complain about the pipes, not about the people. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## 📄 License
 
