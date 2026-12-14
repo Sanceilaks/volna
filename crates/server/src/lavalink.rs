@@ -160,7 +160,7 @@ fn load_failure(error: ResolveError) -> LoadResult {
         ResolveError::Upstream(code) => {
             LoadError::result("The source lookup failed", "fault", code)
         }
-        ResolveError::NotImplemented => LoadError::result(
+        ResolveError::NotImplemented | ResolveError::AudioFormatUnavailable => LoadError::result(
             "Track loading is not implemented for this source",
             "common",
             "not_implemented",

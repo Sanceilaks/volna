@@ -15,6 +15,53 @@ use crate::ResolveError;
 pub type OpenAudioFuture<'a> =
     Pin<Box<dyn Future<Output = Result<AudioStream, ResolveError>> + Send + 'a>>;
 
+/// The encoded audio representation requested by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFormat {
+    /// Let the source choose a representation.
+    Original,
+    /// AAC in an MPEG-4 audio container.
+    M4a,
+    /// MPEG audio.
+    Mp3,
+    /// FLAC audio.
+    Flac,
+}
+
+impl AudioFormat {
+    /// Check whether an upstream MIME type describes the requested representation.
+    pub fn accepts(self, mime: &Mime) -> bool {
+        let essence = mime.essence_str();
+        match self {
+            Self::Original => true,
+            Self::M4a => {
+                matches!(essence, "audio/mp4" | "audio/m4a" | "audio/x-m4a")
+                    && mime.get_param("codecs").is_none_or(|codecs| {
+                        matches!(
+                            codecs.as_str(),
+                            "aac"
+                                | "mp4a.40.1"
+                                | "mp4a.40.2"
+                                | "mp4a.40.3"
+                                | "mp4a.40.4"
+                                | "mp4a.40.5"
+                                | "mp4a.40.6"
+                                | "mp4a.40.17"
+                                | "mp4a.40.23"
+                                | "mp4a.40.29"
+                                | "mp4a.40.39"
+                                | "mp4a.66"
+                                | "mp4a.67"
+                                | "mp4a.68"
+                        )
+                    })
+            }
+            Self::Mp3 => essence == "audio/mpeg",
+            Self::Flac => matches!(essence, "audio/flac" | "audio/x-flac"),
+        }
+    }
+}
+
 /// An opened stream of encoded audio bytes and its representation metadata.
 ///
 /// Chunks are transport buffers. They can split codec frames or contain several

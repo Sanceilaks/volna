@@ -75,14 +75,23 @@ curl -fsS --get http://127.0.0.1:8080/v4/loadtracks \
 
 ## Downloads
 
-ydls clients can keep their URLs. Volna serves the source file and sets `Content-Disposition: attachment`.
+ydls clients can download original audio or request an available `m4a`, `mp3`,
+or `flac` representation. Downloads use `Content-Disposition: attachment`.
 
 ```sh
 curl -fL -o track 'http://127.0.0.1:8080/?url=https://soundcloud.com/artist/track'
-curl -fL -o track.mp3 'http://127.0.0.1:8080/mp3/https://soundcloud.com/artist/track'
+curl -fL -o track.m4a 'http://127.0.0.1:8080/m4a/https://www.youtube.com/watch?v=aqz-KE-bpKQ'
+curl -fL --get -o track.m4a http://127.0.0.1:8080/ \
+  --data-urlencode 'format=m4a' \
+  --data-urlencode 'url=https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 ```
 
-`flac` works the same way as `mp3`. Either name succeeds only when the file is already that type. YouTube commonly returns `audio/webm` or `audio/mp4`. Request the original format to download that audio. An `mp3` download works only when the source file itself is `audio/mpeg`. Asking for another format, or for `codec`, `time`, `items`, or `retranscode`, returns `501`.
+M4A returns MPEG-4 audio with `Content-Type: audio/mp4`. For YouTube, Volna
+selects a compatible AAC representation before opening the audio. Spotify
+links use the requested format when attempting YouTube results. Other sources
+can serve their selected audio when it already matches the requested format.
+Formats that would require conversion, and the `codec`, `time`, `items`, and
+`retranscode` options, return `501`.
 
 ## Track links
 
@@ -105,12 +114,14 @@ contract. The container runs the bundled EJS player-script solver in QuickJS-NG.
 Spotify accepts `https://open.spotify.com/track/<id>`, including Spotify's
 localized track URLs and embed links. Metadata and Lavalink track loading use
 Spotify's public embed catalog and keep the Spotify ID, artist credits, duration,
-and artwork. When streaming or downloading that track, Volna searches YouTube
-by the title and lead artist, then checks the result's title, artist and
-duration. It prefers artist channels and audio uploads. This is a match based
-on metadata. The YouTube recording, codec, and exact duration depend on the
-available result. If no result fits, streaming returns
-`spotify_youtube_no_match`. Playlist, album, and podcast links are outside this
+and artwork. When streaming or downloading, Volna searches YouTube by the
+track title and adds the lead artist when available. It tries videos in order
+on the first results page and returns the first audio stream it can open.
+The result can be a different recording or version of the Spotify track.
+If the search returns no candidate videos, streaming returns
+`spotify_youtube_no_match`. If playback fails for every candidate, streaming
+returns a playback error. When a format is requested, Volna advances past a
+video that lacks that format. Playlist, album, and podcast links are outside this
 contract.
 
 ## Errors
@@ -136,7 +147,7 @@ Native and download failures are JSON.
 | YouTube or its audio host failed, or its response could not be read | 502 | `youtube_unavailable`, `youtube_bad_response` |
 | YouTube player challenge could not be solved or the solver was busy | 502 | `youtube_solver_failed`, `youtube_solver_busy` |
 | Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
-| Spotify track or a matching YouTube recording could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
+| Spotify track or a candidate YouTube video could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
 | Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
 | Track does not exist | 404 | `yandex_not_found`, `soundcloud_not_found` |
@@ -144,9 +155,9 @@ Native and download failures are JSON.
 | Source payload cannot be read | 502 | `yandex_bad_response`, `soundcloud_bad_response` |
 | Download URL has no `url` | 400 | `missing_url` |
 | Download path is not a source URL | 404 | `not_found` |
-| Download format is not `mp3` or `flac` | 501 | `ydls_format_not_implemented` |
+| Download format is unsupported | 501 | `ydls_format_not_implemented` |
 | Download asks for ydls options | 501 | `ydls_options_not_implemented` |
-| File is not already the requested type | 501 | `ydls_transcoding_not_implemented` |
+| Requested format would require conversion | 501 | `ydls_transcoding_not_implemented` |
 | Encoded Lavalink track cannot be read | 400 | `invalid_encoded_track` |
 | Operation is not implemented | 501 | `not_implemented` |
 

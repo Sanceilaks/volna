@@ -73,7 +73,7 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
     use url::Url;
-    use volna_core::{Metadata, MetadataFuture, OpenAudioFuture, Provider, Providers};
+    use volna_core::{AudioFormat, Metadata, MetadataFuture, OpenAudioFuture, Provider, Providers};
 
     use super::*;
     use crate::routes::router;
@@ -120,13 +120,44 @@ mod tests {
             url: &'a Url,
             credential: Option<&'a HeaderValue>,
         ) -> OpenAudioFuture<'a> {
+            self.fixture_audio(url, credential, "audio/mpeg")
+        }
+
+        fn open_audio_as<'a>(
+            &'a self,
+            url: &'a Url,
+            credential: Option<&'a HeaderValue>,
+            format: AudioFormat,
+        ) -> OpenAudioFuture<'a> {
+            Box::pin(async move {
+                let content_type = if url.path() == "/both" && format == AudioFormat::M4a {
+                    "audio/mp4"
+                } else {
+                    "audio/mpeg"
+                };
+                let audio = self.fixture_audio(url, credential, content_type).await?;
+                if !format.accepts(audio.content_type()) {
+                    return Err(ResolveError::AudioFormatUnavailable);
+                }
+                Ok(audio)
+            })
+        }
+    }
+
+    impl Fixture {
+        fn fixture_audio<'a>(
+            &'a self,
+            url: &'a Url,
+            credential: Option<&'a HeaderValue>,
+            content_type: &'static str,
+        ) -> OpenAudioFuture<'a> {
             self.0.opens.fetch_add(1, Ordering::Relaxed);
             Box::pin(async move {
                 if credential.is_none() {
                     return Err(ResolveError::CredentialsRequired("fixture_token_required"));
                 }
                 let fail = url.path() == "/broken";
-                let known_length = url.path() == "/known";
+                let known_length = matches!(url.path(), "/known" | "/both");
                 let mut chunks = [
                     Ok(Bytes::from_static(b"first")),
                     if fail {
@@ -138,7 +169,7 @@ mod tests {
                 .into_iter();
                 let source = Fixture(Arc::clone(&self.0));
                 Ok(AudioStream::new(
-                    "audio/mpeg".parse().expect("MIME"),
+                    content_type.parse().expect("MIME"),
                     known_length.then_some(11),
                     stream::poll_fn(move |_| {
                         source.0.polls.fetch_add(1, Ordering::Relaxed);
@@ -272,6 +303,34 @@ mod tests {
                 .to_bytes();
             assert_eq!(&body[..], b"firstsecond");
         }
+    }
+
+    #[tokio::test]
+    async fn ydls_selects_m4a_before_opening_audio_in_both_url_forms() {
+        for uri in [
+            "/?format=m4a&url=https%3A%2F%2Fmedia.example%2Fboth",
+            "/m4a/https://media.example/both",
+        ] {
+            let (response, observations) = request_uri("GET", uri, true).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "audio/mp4");
+            assert_eq!(
+                response.headers()[header::CONTENT_DISPOSITION],
+                "attachment; filename=\"audio.m4a\""
+            );
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+            assert_eq!(observations.opens.load(Ordering::Relaxed), 1);
+            assert_eq!(observations.polls.load(Ordering::Relaxed), 0);
+            let audio = response
+                .into_body()
+                .collect()
+                .await
+                .expect("audio")
+                .to_bytes();
+            assert_eq!(&audio[..], b"firstsecond");
+        }
+        let (response, _) = request("GET", "/both", true).await;
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "audio/mpeg");
     }
 
     #[tokio::test]

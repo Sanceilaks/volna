@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::HeaderValue;
 use reqwest::{Client, StatusCode, redirect::Policy};
 use url::Url;
-use volna_core::{Metadata, MetadataFuture, OpenAudioFuture, Provider, ResolveError};
+use volna_core::{AudioFormat, Metadata, MetadataFuture, OpenAudioFuture, Provider, ResolveError};
 
 const HOST: &str = "open.spotify.com";
 const ORIGIN: &str = "https://open.spotify.com";
@@ -18,7 +18,8 @@ const NOT_FOUND: ResolveError = ResolveError::NotFound("spotify_not_found");
 const BAD_PATH: ResolveError = ResolveError::UnsupportedPath("spotify_unsupported_path");
 const NO_AUDIO_MATCH: ResolveError = ResolveError::NotFound("spotify_youtube_no_match");
 
-type OpenMatch = dyn Fn(Metadata, String) -> OpenAudioFuture<'static> + Send + Sync;
+type OpenMatch =
+    dyn Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static> + Send + Sync;
 
 /// Spotify track metadata with an injected audio lookup.
 pub struct Spotify {
@@ -29,7 +30,10 @@ pub struct Spotify {
 impl Spotify {
     /// Build a public catalog client. Audio is opened with the supplied lookup.
     pub fn new(
-        open_match: impl Fn(Metadata, String) -> OpenAudioFuture<'static> + Send + Sync + 'static,
+        open_match: impl Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(5))
@@ -105,15 +109,33 @@ impl Provider for Spotify {
     fn open_audio<'a>(
         &'a self,
         url: &'a Url,
+        credential: Option<&'a HeaderValue>,
+    ) -> OpenAudioFuture<'a> {
+        self.open_audio_as(url, credential, AudioFormat::Original)
+    }
+
+    fn open_audio_as<'a>(
+        &'a self,
+        url: &'a Url,
         _credential: Option<&'a HeaderValue>,
+        format: AudioFormat,
     ) -> OpenAudioFuture<'a> {
         Box::pin(async move {
-            let track = self.lookup(track_id(url)?).await?;
-            let artist = track.primary_artist.ok_or(NO_AUDIO_MATCH)?;
-            match (self.open_match)(track.metadata, artist).await {
-                Err(ResolveError::NotFound("youtube_no_music_match")) => Err(NO_AUDIO_MATCH),
-                result => result,
-            }
+            let id = track_id(url)?;
+            let track = self.lookup(id).await?;
+            let result = (self.open_match)(track.metadata, track.primary_artist, format).await;
+            result.map_err(|error| {
+                let error = match error {
+                    ResolveError::NotFound("youtube_no_music_match") => NO_AUDIO_MATCH,
+                    error => error,
+                };
+                log::debug!(
+                    "spotify.playback.failed track_id={} reason={}",
+                    id,
+                    error.code()
+                );
+                error
+            })
         })
     }
 }
@@ -142,7 +164,7 @@ mod tests {
     #[test]
     fn caches_the_same_track_for_share_localized_and_embed_links() {
         let mut providers = Providers::default();
-        providers.register(Spotify::new(|_, _| {
+        providers.register(Spotify::new(|_, _, _| {
             Box::pin(async { Err(ResolveError::NotImplemented) })
         }));
         let headers = http::HeaderMap::new();

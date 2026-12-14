@@ -86,7 +86,9 @@ pub(crate) fn resolve_failure(error: ResolveError) -> Response {
         }
         ResolveError::NotFound(_) => StatusCode::NOT_FOUND,
         ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
-        ResolveError::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+        ResolveError::NotImplemented | ResolveError::AudioFormatUnavailable => {
+            StatusCode::NOT_IMPLEMENTED
+        }
     };
 
     if status.is_server_error() {

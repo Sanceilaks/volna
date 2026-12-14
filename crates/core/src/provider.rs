@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::{
     Metadata, ResolveError,
-    stream::{AudioStream, OpenAudioFuture},
+    stream::{AudioFormat, AudioStream, OpenAudioFuture},
 };
 
 /// A provider operation that Axum can await on a multithreaded runtime.
@@ -103,6 +103,26 @@ pub trait Provider: Send + Sync {
     ) -> OpenAudioFuture<'a> {
         Box::pin(async { Err(ResolveError::NotImplemented) })
     }
+
+    /// Open an audio representation in the requested format.
+    ///
+    /// The default checks the stream returned by [`Self::open_audio`].
+    /// Providers with multiple representations can select a compatible one
+    /// before opening its upstream body.
+    fn open_audio_as<'a>(
+        &'a self,
+        url: &'a Url,
+        credential: Option<&'a http::HeaderValue>,
+        format: AudioFormat,
+    ) -> OpenAudioFuture<'a> {
+        Box::pin(async move {
+            let audio = self.open_audio(url, credential).await?;
+            if !format.accepts(audio.content_type()) {
+                return Err(ResolveError::AudioFormatUnavailable);
+            }
+            Ok(audio)
+        })
+    }
 }
 
 /// Registry of the providers enabled by the application.
@@ -183,6 +203,19 @@ impl Providers {
         let (provider, url) = self.select(input)?;
         provider
             .open_audio(&url, provider_credential(provider, headers))
+            .await
+    }
+
+    /// Select a provider and open an audio representation in the requested format.
+    pub async fn open_audio_as(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+        format: AudioFormat,
+    ) -> Result<AudioStream, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .open_audio_as(&url, provider_credential(provider, headers), format)
             .await
     }
 

@@ -34,9 +34,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     providers.register(YandexMusic::new());
     let youtube = YouTube::new();
     providers.register(youtube.clone());
-    providers.register(Spotify::new(move |track, artist| {
+    providers.register(Spotify::new(move |track, artist, format| {
         let youtube = youtube.clone();
-        Box::pin(async move { youtube.open_music(&track, &artist).await })
+        Box::pin(async move {
+            youtube
+                .open_music(&track.title, artist.as_deref(), format)
+                .await
+        })
     }));
 
     axum::serve(listener, routes::router(providers, metadata_cache))

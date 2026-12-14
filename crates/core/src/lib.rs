@@ -9,7 +9,7 @@ mod stream;
 
 pub use log_url::loggable_url;
 pub use provider::{MetadataFuture, MetadataIdentity, Provider, Providers};
-pub use stream::{AudioStream, OpenAudioFuture};
+pub use stream::{AudioFormat, AudioStream, OpenAudioFuture};
 
 use serde::Serialize;
 
@@ -73,6 +73,8 @@ pub enum ResolveError {
     /// The source was unreachable or returned a payload the provider cannot use.
     /// The payload is a public error code.
     Upstream(&'static str),
+    /// No available audio representation matches the requested format.
+    AudioFormatUnavailable,
     /// The selected provider has yet to implement the requested operation.
     NotImplemented,
 }
@@ -89,6 +91,7 @@ impl ResolveError {
             | Self::UnsupportedPath(code)
             | Self::NotFound(code)
             | Self::Upstream(code) => code,
+            Self::AudioFormatUnavailable => "audio_format_unavailable",
             Self::NotImplemented => "not_implemented",
         }
     }

@@ -12,6 +12,8 @@ use axum::{
     response::Response,
 };
 
+use volna_core::{AudioFormat, ResolveError};
+
 pub(crate) async fn download(
     State(state): State<Arc<AppState>>,
     OriginalUri(uri): OriginalUri,
@@ -21,25 +23,31 @@ pub(crate) async fn download(
         Ok(request) => request,
         Err(error) => return error.response(),
     };
-    let mut response = match state.providers.open_audio(&request.url, &headers).await {
-        Ok(audio) if request.format.accepts(audio.content_type().essence_str()) => {
-            audio_response(audio)
+    let mut response = match state
+        .providers
+        .open_audio_as(&request.url, &headers, request.format)
+        .await
+    {
+        Ok(audio) if request.format.accepts(audio.content_type()) => audio_response(audio),
+        Ok(_) | Err(ResolveError::AudioFormatUnavailable) => {
+            return DownloadError::Transcoding.response();
         }
-        Ok(_) => return DownloadError::Transcoding.response(),
         Err(error) => return no_store(resolve_failure(error)),
     };
 
     if response.status().is_success() {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_DISPOSITION, request.format.disposition());
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_DISPOSITION, disposition(request.format));
+        if request.format == AudioFormat::M4a {
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mp4"));
+        }
     }
     no_store(response)
 }
 
 struct Download<'a> {
     url: Cow<'a, str>,
-    format: Format,
+    format: AudioFormat,
 }
 
 impl<'a> Download<'a> {
@@ -56,7 +64,7 @@ impl<'a> Download<'a> {
             .as_str();
         let target = target.strip_prefix('/').ok_or(DownloadError::NotFound)?;
         let (format, source) = if looks_like_source(target) {
-            (Format::Original, target)
+            (AudioFormat::Original, target)
         } else {
             let (options, source) = target.split_once('/').ok_or(DownloadError::NotFound)?;
             if !looks_like_source(source) {
@@ -65,7 +73,7 @@ impl<'a> Download<'a> {
             if options.contains('+') {
                 return Err(DownloadError::Options);
             }
-            (Format::parse(options)?, source)
+            (parse_format(options)?, source)
         };
 
         // ydls path requests also accept host/path without a scheme.
@@ -100,7 +108,7 @@ impl<'a> Download<'a> {
 
         Ok(Self {
             url,
-            format: Format::parse(format.as_deref().unwrap_or_default())?,
+            format: parse_format(format.as_deref().unwrap_or_default())?,
         })
     }
 }
@@ -117,37 +125,23 @@ fn looks_like_source(raw: &str) -> bool {
     authority.contains('.') && !authority.contains(':')
 }
 
-enum Format {
-    Original,
-    Mp3,
-    Flac,
+fn parse_format(name: &str) -> Result<AudioFormat, DownloadError> {
+    match name {
+        "" => Ok(AudioFormat::Original),
+        "m4a" => Ok(AudioFormat::M4a),
+        "mp3" => Ok(AudioFormat::Mp3),
+        "flac" => Ok(AudioFormat::Flac),
+        _ => Err(DownloadError::Format),
+    }
 }
 
-impl Format {
-    fn parse(name: &str) -> Result<Self, DownloadError> {
-        match name {
-            "" => Ok(Self::Original),
-            "mp3" => Ok(Self::Mp3),
-            "flac" => Ok(Self::Flac),
-            _ => Err(DownloadError::Format),
-        }
-    }
-
-    fn accepts(&self, mime: &str) -> bool {
-        match self {
-            Self::Original => true,
-            Self::Mp3 => mime == "audio/mpeg",
-            Self::Flac => matches!(mime, "audio/flac" | "audio/x-flac"),
-        }
-    }
-
-    fn disposition(&self) -> HeaderValue {
-        HeaderValue::from_static(match self {
-            Self::Original => "attachment",
-            Self::Mp3 => "attachment; filename=\"audio.mp3\"",
-            Self::Flac => "attachment; filename=\"audio.flac\"",
-        })
-    }
+fn disposition(format: AudioFormat) -> HeaderValue {
+    HeaderValue::from_static(match format {
+        AudioFormat::Original => "attachment",
+        AudioFormat::M4a => "attachment; filename=\"audio.m4a\"",
+        AudioFormat::Mp3 => "attachment; filename=\"audio.mp3\"",
+        AudioFormat::Flac => "attachment; filename=\"audio.flac\"",
+    })
 }
 
 enum DownloadError {

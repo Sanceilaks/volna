@@ -12,7 +12,9 @@ use futures_util::TryStreamExt;
 use http::HeaderValue;
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use url::Url;
-use volna_core::{AudioStream, MetadataFuture, OpenAudioFuture, Provider, ResolveError};
+use volna_core::{
+    AudioFormat, AudioStream, MetadataFuture, OpenAudioFuture, Provider, ResolveError,
+};
 
 use crate::{
     diagnostics::{Request, check_status},
@@ -160,10 +162,14 @@ impl YouTube {
         })
     }
 
-    async fn open(&self, request: Request<'_>) -> Result<AudioStream, ResolveError> {
+    async fn open(
+        &self,
+        request: Request<'_>,
+        format: AudioFormat,
+    ) -> Result<AudioStream, ResolveError> {
         let watch = self.watch(request).await?;
         let player = self.player(request, &watch).await?;
-        let formats = player.audio_formats(request.video_id)?;
+        let formats = player.audio_formats(request.video_id, format)?;
         let eligible = formats.len();
         let candidates = formats
             .into_iter()
@@ -180,7 +186,7 @@ impl YouTube {
             .take(3)
             .collect::<Vec<_>>();
         log::debug!(
-            "youtube.audio.candidates {request} eligible={eligible} selected={}",
+            "youtube.audio.candidates {request} format={format:?} eligible={eligible} selected={}",
             candidates.len()
         );
         let mut solved = None;
@@ -393,12 +399,21 @@ impl Provider for YouTube {
     fn open_audio<'a>(
         &'a self,
         url: &'a Url,
+        credential: Option<&'a HeaderValue>,
+    ) -> OpenAudioFuture<'a> {
+        self.open_audio_as(url, credential, AudioFormat::Original)
+    }
+
+    fn open_audio_as<'a>(
+        &'a self,
+        url: &'a Url,
         _credential: Option<&'a HeaderValue>,
+        format: AudioFormat,
     ) -> OpenAudioFuture<'a> {
         Box::pin(async move {
             let id = link::video_id(url)?;
             let request = Request::start(&id, "audio");
-            request.finish(self.open(request).await)
+            request.finish(self.open(request, format).await)
         })
     }
 }
@@ -693,6 +708,32 @@ mod tests {
     }
 
     #[test]
+    fn selects_aac_for_m4a_even_when_the_best_format_is_webm() {
+        let player: Player = serde_json::from_str(r#"{
+            "playabilityStatus":{"status":"OK"},
+            "videoDetails":{"videoId":"aqz-KE-bpKQ","title":"Example"},
+            "streamingData":{"adaptiveFormats":[
+                {"itag":251,"mimeType":"audio/webm; codecs=\"opus\"","url":"https://example.invalid","bitrate":150000},
+                {"itag":777,"mimeType":"audio/mp4; codecs=\"alac\"","url":"https://example.invalid","bitrate":140000},
+                {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","url":"https://example.invalid","bitrate":128000}
+            ]}
+        }"#).expect("fixture player");
+        let original = player
+            .audio_formats("aqz-KE-bpKQ", AudioFormat::Original)
+            .expect("audio");
+        assert_eq!(original[0].0.itag, Some(serde_json::json!(251)));
+        let m4a = player
+            .audio_formats("aqz-KE-bpKQ", AudioFormat::M4a)
+            .expect("M4A audio");
+        assert_eq!(m4a.len(), 1);
+        assert_eq!(m4a[0].0.itag, Some(serde_json::json!(140)));
+        assert!(matches!(
+            player.audio_formats("aqz-KE-bpKQ", AudioFormat::Flac),
+            Err(ResolveError::AudioFormatUnavailable)
+        ));
+    }
+
+    #[test]
     fn selects_only_eligible_audio_and_normalizes_metadata() {
         let player: Player = serde_json::from_str(r#"{
             "playabilityStatus":{"status":"OK"},
@@ -720,7 +761,9 @@ mod tests {
             Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/default.jpg")
         );
         assert!(player.metadata("jNQXAC9IVRw").is_err());
-        let formats = player.audio_formats("aqz-KE-bpKQ").expect("audio formats");
+        let formats = player
+            .audio_formats("aqz-KE-bpKQ", AudioFormat::Original)
+            .expect("audio formats");
         assert_eq!(formats.len(), 2);
         assert_eq!(formats[0].1.essence_str(), "audio/webm");
     }

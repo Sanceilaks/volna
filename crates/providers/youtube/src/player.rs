@@ -4,7 +4,7 @@ use http::HeaderValue;
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
-use volna_core::{Metadata, ResolveError};
+use volna_core::{AudioFormat, Metadata, ResolveError};
 
 pub(super) const BAD_RESPONSE: ResolveError = ResolveError::Upstream("youtube_bad_response");
 pub(super) const NO_AUDIO: ResolveError = ResolveError::Upstream("youtube_no_audio");
@@ -195,6 +195,7 @@ impl Player {
     pub(super) fn audio_formats(
         &self,
         id: &str,
+        requested: AudioFormat,
     ) -> Result<Vec<(&Format, mime::Mime)>, ResolveError> {
         self.video(id)?;
         let streaming = self.streaming_data.as_ref().ok_or(NO_AUDIO)?;
@@ -214,6 +215,11 @@ impl Player {
                 .then_some((format, mime))
             })
             .collect::<Vec<_>>();
+        let had_audio = !formats.is_empty();
+        formats.retain(|(_, mime)| requested.accepts(mime));
+        if had_audio && formats.is_empty() {
+            return Err(ResolveError::AudioFormatUnavailable);
+        }
         formats.sort_by_key(|(format, _)| {
             std::cmp::Reverse((
                 format
