@@ -141,7 +141,7 @@ Worth knowing:
 - **Spotify audio is a best match, not the original.** Metadata comes from Spotify, but the sound comes from the first YouTube result that plays, so you might get a different version of the song.
 - **YouTube can say no.** It may block playback based on the video, region, or your server's IP. Live streams and sign-in-only videos aren't supported.
 
-Every source is a separate crate behind one `Provider` trait, so [adding a new one](CONTRIBUTING.md#add-a-provider) doesn't mean touching the rest of the server much.
+Every source is a separate crate behind one `Provider` trait, so [adding a new one](CONTRIBUTING.md#add-a-provider) won't have you rewriting the server.
 
 ## 🚧 Not there yet
 
