@@ -29,6 +29,7 @@
   <a href="#-features">Features</a> ·
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-sources">Sources</a> ·
+  <a href="#-final-fantasy">Final Fantasy</a> ·
   <a href="#-configuration">Configuration</a> ·
   <a href="docs/api.md">API reference</a>
 </p>
@@ -147,6 +148,20 @@ Every source is a separate crate behind one `Provider` trait, so [adding another
 - Single tracks only: no search, albums, or playlists.
 - No transcoding or seeking.
 - Not a full Lavalink server: it loads and decodes tracks but does not play them in Discord.
+
+## 🔮 Final Fantasy
+
+Not the game: the agile kind. This is where we want Volna to end up, not what it does today, and there are no dates attached.
+
+- [ ] Authorization
+- [ ] A credential store for source accounts
+- [ ] Sharding
+- [ ] As many sources as we can get our hands on
+- [ ] Re-encoding, preferably zero-copy (as far as physics lets us)
+
+## 🤝 Pull requests welcome
+
+Pick anything from the list above, or bring your own idea. Volna is obviously not perfect, and if you know how to do something better, we are not going to argue. Open an issue or go straight to a pull request: [CONTRIBUTING.md](CONTRIBUTING.md) has what you need.
 
 ## ⚙️ Configuration
 
