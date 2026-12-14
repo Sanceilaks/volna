@@ -13,10 +13,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-lightgrey" alt="WTFPL"></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/Sanceilaks/made-in-russia-badge"><img src="https://raw.githubusercontent.com/Sanceilaks/made-in-russia-badge/main/badges/signal.svg" alt="Made in Russia"></a>
-</p>
-
 <h3 align="center">Paste a link. Get the music. No pipes attached.</h3>
 
 <p align="center">
