@@ -75,7 +75,7 @@ One binary in a slim, non-root Docker image for amd64 and arm64. No Python, no f
 ## ⚡ Quick start
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/sanceilaks/volna:0.1
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/sanceilaks/volna:latest
 ```
 
 Ask what a track is:
