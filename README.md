@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/rust-blazingly%20fast%E2%84%A2-orange?logo=rust" alt="Blazingly fast">
   <img src="https://img.shields.io/badge/unsafe-forbidden-success" alt="unsafe forbidden">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-lightgrey" alt="WTFPL"></a>
+  <a href="#nix"><img src="https://img.shields.io/badge/Nix-flake-5277C3?logo=nixos&amp;logoColor=white" alt="Nix flake"></a>
 </p>
 
 <p align="center">
@@ -66,6 +67,12 @@ Yandex Music, SoundCloud, YouTube and Spotify. Same endpoints, same JSON shape, 
 
 ### 🎚️ Pick a format
 Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the source has one. It never re-encodes, so what you get is what the source served.
+
+### 📋 Playlist metadata
+Pass a playlist link to `/api/v1/metadata` to get an ordered array of tracks from
+any of the four sources. Streaming and Lavalink still operate on single tracks.
+See the [API reference](docs/api.md#playlist-metadata) for supported links and
+provider limits, including Spotify's public embed catalog.
 
 ### 🔌 One server, three dialects
 | You are | You use |
@@ -127,6 +134,19 @@ curl -o track 'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
 
 Yandex Music links also need your token in the `X-Yandex-Music-Token` header.
 
+### Nix
+
+With flakes enabled:
+
+```sh
+nix run .            # build and start Volna on 127.0.0.1:8080
+nix develop          # Rust toolchain, rustfmt, Clippy, and build tools
+nix build .          # binary at result/bin/volna
+```
+
+The dev shell and package use the toolchain pinned in `rust-toolchain.toml`.
+Configuration uses the same environment variables as other installations.
+
 ## 🎧 Sources
 
 | Source | Links | Token | Audio comes from |
@@ -145,7 +165,6 @@ Every source is a separate crate behind one `Provider` trait, so [adding a new o
 
 ## 🚧 Not there yet
 
-- Single tracks only: no search, albums, or playlists.
 - No transcoding or seeking.
 - Not a full Lavalink server yet: it loads and decodes tracks, but can't play them in Discord.
 
@@ -156,7 +175,7 @@ Volna already turns links into music. We're nowhere near done.
 **On the roadmap:**
 
 - 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
-- 🔎 **Search, albums, and playlists**
+- 🔎 **Search and albums**
 - ⏩ **Seeking** via byte-range requests
 - 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
 - 🔑 **Auth**, plus a **credential store** for your source accounts

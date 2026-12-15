@@ -1,7 +1,7 @@
 //! SoundCloud adapter for Volna.
 //!
-//! A caller passes one track link. The adapter asks the SoundCloud API for the
-//! title, artist, duration, and cover, and can open the audio. The public client
+//! A caller passes a track or set link. The adapter asks the SoundCloud API for
+//! metadata, and can open individual track audio. The public client
 //! id is read from the website and sent only to the API origin.
 
 mod audio;
@@ -9,6 +9,7 @@ mod client_id;
 mod error;
 mod host;
 mod link;
+mod playlist;
 mod track;
 mod upstream;
 
@@ -28,18 +29,7 @@ use crate::track::track_from_payload;
 use crate::upstream::{build_api, build_media, build_web, fetch_api, resolve_url};
 
 fn is_soundcloud_host(host: &str) -> bool {
-    matches!(
-        host,
-        "soundcloud.com"
-            | "www.soundcloud.com"
-            | "m.soundcloud.com"
-            | "on.soundcloud.com"
-            | "api.soundcloud.com"
-            | "api-v2.soundcloud.com"
-            | "w.soundcloud.com"
-            | "player.soundcloud.com"
-            | "p.soundcloud.com"
-    )
+    link::classify_host(host).is_some()
 }
 
 /// SoundCloud adapter.
@@ -146,6 +136,18 @@ impl std::fmt::Debug for SoundCloud {
 }
 
 impl Provider for SoundCloud {
+    fn playlist<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::PlaylistFuture<'a> {
+        Box::pin(async move {
+            self.resolve_playlist(url)
+                .await
+                .map_err(Failure::into_resolve)
+        })
+    }
+
     fn supports(&self, url: &Url) -> bool {
         url.host_str().is_some_and(is_soundcloud_host)
     }

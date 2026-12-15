@@ -101,16 +101,7 @@ fn music_query(title: &str, artist: Option<&str>) -> Option<String> {
 }
 
 fn video_ids(html: &str) -> Result<Vec<String>, ResolveError> {
-    let data = html
-        .split_once("var ytInitialData =")
-        .or_else(|| html.split_once(r#"window["ytInitialData"] ="#))
-        .map(|(_, data)| data.trim_start())
-        .ok_or(BAD_SEARCH)?;
-    let data = serde_json::Deserializer::from_str(data)
-        .into_iter::<Value>()
-        .next()
-        .and_then(Result::ok)
-        .ok_or(BAD_SEARCH)?;
+    let data = super::initial_data(html).map_err(|_| BAD_SEARCH)?;
     let sections = data
         .pointer(
             "/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents",

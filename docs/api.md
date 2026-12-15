@@ -24,6 +24,38 @@ The body has these fields:
 
 The other source values are `yandex-music`, `youtube`, and `spotify`. A missing field is `null`. For SoundCloud, `artist` is the publisher credit when the source has one, otherwise the uploader. For YouTube, `artist` is the uploader.
 
+### Playlist metadata
+
+For a playlist URL, `GET /api/v1/metadata?url=...` returns a JSON array
+of track objects with the same fields as above, in source order. Repeated tracks
+are preserved; an empty playlist returns `[]`. No audio is opened.
+
+```sh
+curl -fsS --get http://127.0.0.1:8080/api/v1/metadata \
+  --data-urlencode 'url=https://www.youtube.com/watch?v=Dtbfj8uJyH4&list=PLz4yJQCoYRHWIEkIqyCPYh10gmJ5L6H3B'
+```
+
+| Source | Playlist links |
+| --- | --- |
+| YouTube | `/playlist?list=<id>` and watch or `youtu.be` links with `list=<id>` |
+| SoundCloud | `/<user>/sets/<name>`, API `/playlists/<id>`, and player embeds of these links |
+| Spotify | `/playlist/<id>`, including localized and embed links |
+| Yandex Music | `/users/<user>/playlists/<kind>`, with `X-Yandex-Music-Token` on this request |
+
+YouTube follows continuation pages and skips private, deleted, live, and upcoming
+entries that have no on-demand track metadata. It fails rather than truncating
+when pagination loops or exceeds 100 continuation pages or 10,000 tracks.
+SoundCloud hydrates track IDs omitted from the initial set details.
+Yandex entries without embedded track details are skipped.
+Spotify returns the public embed's track catalog; artwork is `null` and the artist
+is the embed's subtitle. Spotify may expose only a subset of a large playlist.
+If the embed reports a total larger than its catalog, the request fails with
+`spotify_playlist_incomplete` rather than returning that known-incomplete list.
+Upstream document size limits can also reject very large playlists.
+
+Playlist lookups bypass the single-track Redis cache. Single-track responses,
+streaming, downloads, and Lavalink behavior are unchanged.
+
 The same URL streamed, or saved:
 
 ```sh
@@ -101,11 +133,13 @@ Formats that would require conversion, and the `codec`, `time`, `items`, and
 | Hosts | `music.yandex.ru`, `music.yandex.com` | `soundcloud.com` (`www.` and `m.` too), `on.soundcloud.com`, `api.soundcloud.com`, `api-v2.soundcloud.com`, `w.soundcloud.com`, `player.soundcloud.com`, `p.soundcloud.com` |
 | A track | `/album/<album>/track/<track>` or `/track/<track>` | `/<user>/<track>`, an optional private `/<secret>`, a short link that is one track, `/tracks/<id>`, or a player embed `?url=` |
 
-`www.music.yandex.ru` is not a Yandex track host. A profile, an album page, a playlist, a set, or a station is rejected.
+`www.music.yandex.ru` is not a Yandex track host. Profiles, album pages, and
+stations are rejected. Playlists and sets are supported only by native metadata.
 
 YouTube accepts `/watch?v=<video-id>` on `youtube.com`, `www.youtube.com`,
 `m.youtube.com` and `music.youtube.com`, and `youtu.be/<video-id>`. A watch
-link with a playlist parameter resolves only the specified video. The adapter
+link with a playlist parameter loads the playlist for native metadata and only
+the specified video for streaming and Lavalink. The adapter
 supports public, on-demand videos with a direct audio format available to the
 anonymous client. YouTube can restrict playback by video, location, or server
 IP. Live streams, live replays, and videos requiring sign-in are outside this
@@ -121,8 +155,8 @@ The result can be a different recording or version of the Spotify track.
 If the search returns no candidate videos, streaming returns
 `spotify_youtube_no_match`. If playback fails for every candidate, streaming
 returns a playback error. When a format is requested, Volna advances past a
-video that lacks that format. Playlist, album, and podcast links are outside this
-contract.
+video that lacks that format. Playlist metadata is supported as described above;
+album and podcast links are outside this contract.
 
 ## Errors
 
@@ -140,7 +174,7 @@ Native and download failures are JSON.
 | Yandex token header is malformed | 400 | `invalid_yandex_token_header` |
 | Yandex rejected the token | 401 | `invalid_yandex_token` |
 | Page is not a track | 400 | `yandex_unsupported_path`, `soundcloud_unsupported_path` |
-| YouTube URL does not identify a single video, or the video is live or a live replay | 400 | `youtube_unsupported_path`, `youtube_live_unsupported` |
+| YouTube URL does not identify a supported video or playlist, or the video is live or a live replay | 400 | `youtube_unsupported_path`, `youtube_live_unsupported` |
 | The video is unavailable | 404 | `youtube_not_found` |
 | YouTube refused anonymous playback | 502 | `youtube_playback_restricted` |
 | YouTube returned no usable direct audio format | 502 | `youtube_no_audio` |
@@ -149,6 +183,7 @@ Native and download failures are JSON.
 | Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
 | Spotify track or a candidate YouTube video could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
 | Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
+| Spotify embed reports an incomplete playlist catalog | 502 | `spotify_playlist_incomplete` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
 | Track does not exist | 404 | `yandex_not_found`, `soundcloud_not_found` |
 | Source cannot be reached | 502 | `yandex_unavailable`, `soundcloud_unavailable` |

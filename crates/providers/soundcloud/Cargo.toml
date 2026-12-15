@@ -12,6 +12,7 @@ http.workspace = true
 log.workspace = true
 m3u8-rs = "6"
 mime.workspace = true
+regex = "1"
 reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -19,7 +20,7 @@ url.workspace = true
 volna-core.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 
 [lints]
 workspace = true

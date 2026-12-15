@@ -1913,6 +1913,7 @@ dependencies = [
  "log",
  "m3u8-rs",
  "mime",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

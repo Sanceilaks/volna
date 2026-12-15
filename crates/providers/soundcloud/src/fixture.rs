@@ -20,6 +20,7 @@ pub(crate) struct Reply {
     content_type: &'static str,
     extra: String,
     body: Vec<u8>,
+    ready: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl Reply {
@@ -29,6 +30,7 @@ impl Reply {
             content_type,
             extra: String::new(),
             body: body.as_ref().to_vec(),
+            ready: None,
         }
     }
 
@@ -38,7 +40,13 @@ impl Reply {
             content_type: "text/plain",
             extra: format!("location: {location}\r\n"),
             body: Vec::new(),
+            ready: None,
         }
+    }
+
+    pub(crate) fn when_ready(mut self, ready: tokio::sync::oneshot::Receiver<()>) -> Self {
+        self.ready = Some(ready);
+        self
     }
 }
 
@@ -100,7 +108,10 @@ where
     hits.lock().expect("hits").push(Hit {
         path: path.to_owned(),
     });
-    let reply = handler(origin, path, query);
+    let mut reply = handler(origin, path, query);
+    if let Some(ready) = reply.ready.take() {
+        let _ = ready.await;
+    }
     let reason = match reply.status {
         200 => "OK",
         302 => "Found",

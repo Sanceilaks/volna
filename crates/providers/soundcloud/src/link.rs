@@ -25,6 +25,24 @@ const LISTINGS: &[&str] = &[
     "comments",
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) enum Host {
+    Player,
+    Api,
+    Short,
+    Web,
+}
+
+pub(crate) fn classify_host(host: &str) -> Option<Host> {
+    match host {
+        "w.soundcloud.com" | "player.soundcloud.com" | "p.soundcloud.com" => Some(Host::Player),
+        "api.soundcloud.com" | "api-v2.soundcloud.com" => Some(Host::Api),
+        "on.soundcloud.com" => Some(Host::Short),
+        "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => Some(Host::Web),
+        _ => None,
+    }
+}
+
 impl Target {
     /// Classifies a SoundCloud URL as one track.
     ///
@@ -32,21 +50,18 @@ impl Target {
     /// `on.soundcloud.com` links are resolved as-is; the API says whether the
     /// target is a track.
     pub(crate) fn parse(url: &Url) -> Result<Self, Failure> {
-        match url.host_str() {
-            Some("w.soundcloud.com" | "player.soundcloud.com" | "p.soundcloud.com") => {
-                parse_player(url)
-            }
-            Some("api.soundcloud.com" | "api-v2.soundcloud.com") => parse_api(url),
-            Some("on.soundcloud.com") => parse_short(url),
-            Some("soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com") => {
-                parse_permalink(url)
-            }
-            _ => Err(Failure::UnsupportedPath),
+        match url.host_str().and_then(classify_host) {
+            Some(Host::Player) => Self::parse(&player_url(url)?),
+            Some(Host::Api) => parse_api(url),
+            Some(Host::Short) => parse_short(url),
+            Some(Host::Web) => parse_permalink(url),
+            None => Err(Failure::UnsupportedPath),
         }
     }
 }
 
-fn parse_player(url: &Url) -> Result<Target, Failure> {
+/// Unwraps a player link, validating its destination before forwarding a secret.
+pub(crate) fn player_url(url: &Url) -> Result<Url, Failure> {
     let mut segments = segments(url);
     if segments.next() != Some("player") || segments.next().is_some() {
         return Err(Failure::UnsupportedPath);
@@ -58,14 +73,17 @@ fn parse_player(url: &Url) -> Result<Target, Failure> {
         || !inner.username().is_empty()
         || inner.password().is_some()
         || inner.port().is_some()
-        || inner.host_str().is_some_and(is_player_host)
+        || !matches!(
+            inner.host_str().and_then(classify_host),
+            Some(Host::Api | Host::Short | Host::Web)
+        )
     {
         return Err(Failure::UnsupportedPath);
     }
     if let Some(secret) = query(url, "secret_token") {
         inner.query_pairs_mut().append_pair("secret_token", &secret);
     }
-    Target::parse(&inner)
+    Ok(inner)
 }
 
 fn parse_api(url: &Url) -> Result<Target, Failure> {
@@ -110,13 +128,6 @@ fn target(url: &Url, secret: Option<String>) -> Target {
         page: page.to_string(),
         secret,
     }
-}
-
-fn is_player_host(host: &str) -> bool {
-    matches!(
-        host,
-        "w.soundcloud.com" | "player.soundcloud.com" | "p.soundcloud.com"
-    )
 }
 
 fn is_track_id(id: &str) -> bool {

@@ -3,6 +3,7 @@
 mod diagnostics;
 mod link;
 mod player;
+mod playlist;
 mod search;
 mod solver;
 
@@ -18,11 +19,13 @@ use volna_core::{
 
 use crate::{
     diagnostics::{Request, check_status},
-    player::{BAD_RESPONSE, Format, NO_AUDIO, Player, WatchContext},
+    player::{Format, NO_AUDIO, Player, WatchContext},
     solver::{Solved, Solver},
 };
 
 const WEB: &str = "https://www.youtube.com";
+const BAD_RESPONSE: ResolveError = ResolveError::Upstream("youtube_bad_response");
+const BAD_PATH: ResolveError = ResolveError::UnsupportedPath("youtube_unsupported_path");
 const PLAYER_API: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const DOCUMENT_LIMIT: usize = 6 * 1024 * 1024;
@@ -30,7 +33,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const UNAVAILABLE: ResolveError = ResolveError::Upstream("youtube_unavailable");
 const PLAYBACK_RESTRICTED: ResolveError = ResolveError::Upstream("youtube_playback_restricted");
 
-/// YouTube adapter for one public video per URL.
+/// YouTube adapter for public video audio and video or playlist metadata.
 #[derive(Clone)]
 pub struct YouTube {
     http: Client,
@@ -368,6 +371,14 @@ impl Default for YouTube {
 }
 
 impl Provider for YouTube {
+    fn playlist<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::PlaylistFuture<'a> {
+        Box::pin(self.resolve_playlist(url))
+    }
+
     fn supports(&self, url: &Url) -> bool {
         link::supports(url)
     }
@@ -465,6 +476,19 @@ fn player_script_url(path: &str) -> Option<Url> {
         && url.path().ends_with(".js")
         && url.query().is_none())
     .then_some(url)
+}
+
+fn initial_data(html: &str) -> Result<serde_json::Value, ResolveError> {
+    let data = html
+        .split_once("var ytInitialData =")
+        .or_else(|| html.split_once(r#"window["ytInitialData"] ="#))
+        .map(|(_, data)| data.trim_start())
+        .ok_or(BAD_RESPONSE)?;
+    serde_json::Deserializer::from_str(data)
+        .into_iter::<serde_json::Value>()
+        .next()
+        .and_then(Result::ok)
+        .ok_or(BAD_RESPONSE)
 }
 
 async fn document(

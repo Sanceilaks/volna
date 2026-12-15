@@ -32,7 +32,7 @@ struct Envelope {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Track {
+pub(super) struct Track {
     id: TrackId,
     #[serde(default)]
     title: Option<String>,
@@ -69,7 +69,7 @@ enum TrackId {
 }
 
 impl Track {
-    fn into_metadata(self) -> Result<Metadata, Failure> {
+    pub(super) fn into_metadata(self) -> Result<Metadata, Failure> {
         let artwork_url = first_artwork(&self);
         let artist = artist_line(self.artists.as_deref().unwrap_or(&[]));
         let duration_ms = non_negative_ms(self.duration_ms);

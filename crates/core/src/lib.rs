@@ -8,7 +8,7 @@ mod provider;
 mod stream;
 
 pub use log_url::loggable_url;
-pub use provider::{MetadataFuture, MetadataIdentity, Provider, Providers};
+pub use provider::{MetadataFuture, MetadataIdentity, PlaylistFuture, Provider, Providers};
 pub use stream::{AudioFormat, AudioStream, OpenAudioFuture};
 
 use serde::Serialize;

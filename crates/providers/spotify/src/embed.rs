@@ -44,6 +44,15 @@ struct Image {
 }
 
 pub(super) fn metadata(html: &str, id: &str) -> Result<CatalogTrack, ResolveError> {
+    let entity = entity(html)?;
+    let track = Track::deserialize(entity).map_err(|_| BAD_RESPONSE)?;
+    if track.kind != "track" || track.id != id {
+        return Err(NOT_FOUND);
+    }
+    catalog_track(track)
+}
+
+pub(super) fn entity(html: &str) -> Result<serde_json::Value, ResolveError> {
     static DATA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?s)<script\b[^>]*\bid=["']__NEXT_DATA__["'][^>]*>(.*?)</script\s*>"#)
             .expect("Spotify embed data pattern")
@@ -54,14 +63,13 @@ pub(super) fn metadata(html: &str, id: &str) -> Result<CatalogTrack, ResolveErro
         .ok_or(BAD_RESPONSE)?;
     let page: serde_json::Value =
         serde_json::from_str(payload.as_str()).map_err(|_| BAD_RESPONSE)?;
-    let entity = page
-        .pointer("/props/pageProps/state/data/entity")
+    page.pointer("/props/pageProps/state/data/entity")
         .filter(|value| !value.is_null())
-        .ok_or(BAD_RESPONSE)?;
-    let track = Track::deserialize(entity).map_err(|_| BAD_RESPONSE)?;
-    if track.kind != "track" || track.id != id {
-        return Err(NOT_FOUND);
-    }
+        .cloned()
+        .ok_or(BAD_RESPONSE)
+}
+
+fn catalog_track(track: Track) -> Result<CatalogTrack, ResolveError> {
     let title = track.name.trim();
     if title.is_empty() {
         return Err(BAD_RESPONSE);

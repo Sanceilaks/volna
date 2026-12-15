@@ -62,6 +62,13 @@ async fn metadata(
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> Response {
+    // Playlists are resolved independently of the single-track cache: a watch
+    // URL can name both a video and a playlist.
+    match state.providers.playlist(&query.url, &headers).await {
+        Ok(Some(tracks)) => return Json(tracks).into_response(),
+        Ok(None) => {}
+        Err(error) => return resolve_failure(error),
+    }
     match cache::cached_metadata(
         &state.providers,
         state.metadata_cache.as_ref(),
@@ -130,6 +137,95 @@ mod tests {
     use volna_yandex_music::YandexMusic;
 
     use super::router;
+
+    struct PlaylistFixture;
+
+    impl volna_core::Provider for PlaylistFixture {
+        fn supports(&self, url: &url::Url) -> bool {
+            url.host_str() == Some("fixture.example")
+        }
+
+        fn metadata<'a>(
+            &'a self,
+            _: &'a url::Url,
+            _: Option<&'a axum::http::HeaderValue>,
+        ) -> volna_core::MetadataFuture<'a> {
+            Box::pin(async { Ok(fixture_track("single")) })
+        }
+
+        fn playlist<'a>(
+            &'a self,
+            url: &'a url::Url,
+            _: Option<&'a axum::http::HeaderValue>,
+        ) -> volna_core::PlaylistFuture<'a> {
+            Box::pin(async move {
+                match url.path() {
+                    "/playlist" => Ok(Some(vec![
+                        fixture_track("2"),
+                        fixture_track("1"),
+                        fixture_track("2"),
+                    ])),
+                    "/empty" => Ok(Some(Vec::new())),
+                    "/missing" => Err(volna_core::ResolveError::NotFound("fixture_not_found")),
+                    _ => Ok(None),
+                }
+            })
+        }
+    }
+
+    fn fixture_track(id: &str) -> volna_core::Metadata {
+        volna_core::Metadata {
+            id: id.into(),
+            source: "fixture",
+            title: "Song".into(),
+            artist: None,
+            duration_ms: None,
+            artwork_url: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_metadata_distinguishes_playlists_empty_lists_tracks_and_errors() {
+        for (path, status, expected) in [
+            (
+                "playlist",
+                StatusCode::OK,
+                serde_json::json!([fixture_track("2"), fixture_track("1"), fixture_track("2")]),
+            ),
+            ("empty", StatusCode::OK, serde_json::json!([])),
+            (
+                "track",
+                StatusCode::OK,
+                serde_json::json!(fixture_track("single")),
+            ),
+            (
+                "missing",
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"error":"fixture_not_found"}),
+            ),
+        ] {
+            let mut providers = Providers::default();
+            providers.register(PlaylistFixture);
+            let response = router(providers, None)
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/v1/metadata?url=https://fixture.example/{path}"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                expected,
+                "{path}"
+            );
+        }
+    }
 
     async fn error_body(uri: &str) -> (StatusCode, String) {
         let mut providers = Providers::default();

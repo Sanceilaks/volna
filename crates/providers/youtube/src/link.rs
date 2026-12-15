@@ -1,6 +1,7 @@
 use url::Url;
 use volna_core::ResolveError;
 
+use super::BAD_PATH;
 const WATCH: &str = "https://www.youtube.com/watch";
 
 pub(super) fn supports(url: &Url) -> bool {
@@ -25,7 +26,7 @@ pub(super) fn video_id(url: &Url) -> Result<String, ResolveError> {
     candidate
         .filter(|id| valid_video_id(id))
         .map(std::borrow::Cow::into_owned)
-        .ok_or(ResolveError::UnsupportedPath("youtube_unsupported_path"))
+        .ok_or(BAD_PATH)
 }
 
 pub(super) fn valid_video_id(id: &str) -> bool {
