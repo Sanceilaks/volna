@@ -181,7 +181,7 @@ Native and download failures are JSON.
 | YouTube or its audio host failed, or its response could not be read | 502 | `youtube_unavailable`, `youtube_bad_response` |
 | YouTube player challenge could not be solved or the solver was busy | 502 | `youtube_solver_failed`, `youtube_solver_busy` |
 | Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
-| Spotify track or a candidate YouTube video could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
+| Spotify track, Spotify playlist, or a candidate YouTube video could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
 | Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
 | Spotify embed reports an incomplete playlist catalog | 502 | `spotify_playlist_incomplete` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
