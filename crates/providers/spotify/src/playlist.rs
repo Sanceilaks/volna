@@ -36,17 +36,31 @@ struct Row {
 }
 
 pub(super) fn metadata(html: &str, id: &str) -> Result<Vec<Metadata>, ResolveError> {
+    collection_metadata(html, id, "playlist")
+}
+
+pub(super) fn collection_metadata(
+    html: &str,
+    id: &str,
+    kind: &str,
+) -> Result<Vec<Metadata>, ResolveError> {
     let entity = embed::entity(html)?;
     let playlist: Playlist = serde_json::from_value(entity).map_err(|_| BAD_RESPONSE)?;
-    if playlist.id != id || playlist.kind != "playlist" {
+    if playlist.id != id || playlist.kind != kind {
         return Err(NOT_FOUND);
     }
     // Never present a known truncated embed as a complete playlist.
-    if playlist
-        .track_count
-        .is_some_and(|count| count != playlist.track_list.len())
+    if playlist.track_list.len() > 10_000
+        || (kind == "album" && playlist.track_count.is_none())
+        || playlist
+            .track_count
+            .is_some_and(|count| count != playlist.track_list.len())
     {
-        return Err(ResolveError::Upstream("spotify_playlist_incomplete"));
+        return Err(ResolveError::Upstream(if kind == "album" {
+            "spotify_album_incomplete"
+        } else {
+            "spotify_playlist_incomplete"
+        }));
     }
     playlist
         .track_list
@@ -90,6 +104,28 @@ mod tests {
             metadata(page, "5NH20mqK3oqinDhaLMNKo7"),
             Err(ResolveError::NotFound("spotify_not_found"))
         ));
+    }
+
+    #[test]
+    fn albums_require_a_complete_public_catalog() {
+        let page = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
+            "type":"album","id":"4cOdK2wGLETKBW3PvgPWqT","trackCount":2,
+            "trackList":[
+                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"First"},
+                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"First"}
+            ]
+        }}}}}}</script>"#;
+        let id = "4cOdK2wGLETKBW3PvgPWqT";
+        assert_eq!(collection_metadata(page, id, "album").unwrap().len(), 2);
+        for page in [
+            page.replace("\"trackCount\":2,", ""),
+            page.replace("\"trackCount\":2", "\"trackCount\":3"),
+        ] {
+            assert_eq!(
+                collection_metadata(&page, id, "album").unwrap_err().code(),
+                "spotify_album_incomplete"
+            );
+        }
     }
 
     #[test]

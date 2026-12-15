@@ -10,6 +10,7 @@ mod error;
 mod host;
 mod link;
 mod playlist;
+mod search;
 mod track;
 mod upstream;
 
@@ -136,6 +137,41 @@ impl std::fmt::Debug for SoundCloud {
 }
 
 impl Provider for SoundCloud {
+    fn source(&self) -> &'static str {
+        "soundcloud"
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a volna_core::SearchQuery,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::SearchFuture<'a> {
+        Box::pin(self.discover(query))
+    }
+
+    fn album<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::AlbumFuture<'a> {
+        Box::pin(async move {
+            self.resolve_set(url)
+                .await
+                .map_err(Failure::into_resolve)?
+                .map(|(name, tracks)| {
+                    Ok(volna_core::Album {
+                        name,
+                        tracks: tracks
+                            .into_iter()
+                            .map(search::track_result)
+                            .collect::<Result<_, _>>()
+                            .map_err(Failure::into_resolve)?,
+                    })
+                })
+                .transpose()
+        })
+    }
+
     fn playlist<'a>(
         &'a self,
         url: &'a Url,

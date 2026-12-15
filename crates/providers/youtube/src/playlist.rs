@@ -29,25 +29,60 @@ impl YouTube {
         let request = Request::start("-", "playlist");
         request
             .finish(self.playlist_tracks(request, &id).await)
-            .map(Some)
+            .map(|(_, tracks)| Some(tracks))
+    }
+
+    pub(super) async fn resolve_album(
+        &self,
+        url: &Url,
+    ) -> Result<Option<volna_core::Album>, ResolveError> {
+        let Some(id) = playlist_id(url)? else {
+            return Ok(None);
+        };
+        if !id.starts_with("OLAK5uy_") {
+            return Ok(None);
+        }
+        let request = Request::start("-", "album");
+        let (name, tracks) = request.finish(self.playlist_tracks(request, &id).await)?;
+        Ok(Some(volna_core::Album {
+            name,
+            tracks: tracks
+                .into_iter()
+                .map(|metadata| volna_core::SearchTrack {
+                    url: format!("https://www.youtube.com/watch?v={}", metadata.id),
+                    metadata,
+                })
+                .collect(),
+        }))
     }
 
     async fn playlist_tracks(
         &self,
         request: Request<'_>,
         id: &str,
-    ) -> Result<Vec<Metadata>, ResolveError> {
+    ) -> Result<(String, Vec<Metadata>), ResolveError> {
         let (mut page, client) = self.playlist_first_page(request, id).await?;
+        let name = page
+            .name
+            .take()
+            .unwrap_or_else(|| "YouTube Music album".into());
+        let expected = page.expected;
+        let mut entries = 0_usize;
         let mut tracks = Vec::new();
         let mut seen = HashSet::new();
         loop {
-            append_tracks(&mut tracks, page.tracks)?;
-            let Some(token) = page.continuation else {
-                return Ok(tracks);
-            };
-            if seen.len() >= MAX_CONTINUATION_PAGES || !seen.insert(token.clone()) {
+            entries = entries.checked_add(page.entries).ok_or(BAD_RESPONSE)?;
+            if entries > MAX_TRACKS {
                 return Err(BAD_RESPONSE);
             }
+            append_tracks(&mut tracks, page.tracks)?;
+            let Some(token) = page.continuation else {
+                if expected.is_some_and(|count| count != entries) {
+                    return Err(ResolveError::Upstream("youtube_collection_incomplete"));
+                }
+                return Ok((name, tracks));
+            };
+            record_continuation(&mut seen, &token)?;
             page = self.playlist_continuation(request, &token, &client).await?;
         }
     }
@@ -65,7 +100,17 @@ impl YouTube {
             .await?;
         let html = String::from_utf8_lossy(&bytes);
         let data = initial_data(&html)?;
-        Ok((page(initial_rows(&data)?)?, BrowseClient::from_page(&html)))
+        let mut page = page(initial_rows(&data)?)?;
+        page.name = data
+            .pointer("/metadata/playlistMetadataRenderer/title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        page.expected = data.pointer("/sidebar/playlistSidebarRenderer/items/0/playlistSidebarPrimaryInfoRenderer/stats/0")
+            .and_then(text).and_then(|text| {
+                text.strip_suffix(" videos").or_else(|| text.strip_suffix(" video"))
+                    .and_then(|number| number.replace(',', "").parse().ok())
+            });
+        Ok((page, BrowseClient::from_page(&html)))
     }
 
     async fn playlist_continuation(
@@ -132,6 +177,14 @@ impl BrowseClient {
             .find(|client| client.version.is_some())
             .unwrap_or_default()
     }
+}
+
+fn record_continuation(seen: &mut HashSet<String>, token: &str) -> Result<(), ResolveError> {
+    // Keep an owned token after its page is consumed, to detect catalog loops.
+    if seen.len() >= MAX_CONTINUATION_PAGES || !seen.insert(token.to_owned()) {
+        return Err(BAD_RESPONSE);
+    }
+    Ok(())
 }
 
 fn append_tracks(tracks: &mut Vec<Metadata>, more: Vec<Metadata>) -> Result<(), ResolveError> {
@@ -222,7 +275,7 @@ fn continuation_rows(data: &Value) -> Result<&[Value], ResolveError> {
         .ok_or(BAD_RESPONSE)
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(super) fn text(value: &Value) -> Option<String> {
     value
         .get("simpleText")
         .and_then(Value::as_str)
@@ -241,11 +294,15 @@ fn text(value: &Value) -> Option<String> {
 struct PlaylistPage {
     tracks: Vec<Metadata>,
     continuation: Option<String>,
+    name: Option<String>,
+    expected: Option<usize>,
+    entries: usize,
 }
 
 fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
     let mut tracks = Vec::new();
     let mut next = None;
+    let mut entries = 0;
     for row in rows.iter().flat_map(|row| {
         row.pointer("/itemSectionRenderer/contents")
             .and_then(Value::as_array)
@@ -270,8 +327,10 @@ fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
             continue;
         }
         let track = if let Some(video) = row.get("playlistVideoRenderer") {
+            entries += 1;
             video_metadata(video)?
         } else if let Some(video) = row.get("lockupViewModel") {
+            entries += 1;
             lockup_metadata(video)?
         } else if row.get("horizontalShelfViewModel").is_some() {
             // Browse can append a recommendation shelf after the playlist.
@@ -286,6 +345,9 @@ fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
     Ok(PlaylistPage {
         tracks,
         continuation: next,
+        name: None,
+        expected: None,
+        entries,
     })
 }
 
@@ -322,7 +384,7 @@ fn lockup_metadata(video: &Value) -> Result<Option<Metadata>, ResolveError> {
     Ok(Some(track(id, title.to_owned(), artist, duration_ms)))
 }
 
-fn timestamp_ms(text: &str) -> Option<u64> {
+pub(super) fn timestamp_ms(text: &str) -> Option<u64> {
     let (minutes, seconds) = text.rsplit_once(':')?;
     let (hours, minutes) = minutes.rsplit_once(':').unwrap_or(("0", minutes));
     let hours = hours.parse::<u64>().ok()?;
@@ -427,6 +489,17 @@ mod tests {
     }
 
     #[test]
+    fn pagination_rejects_repeated_cursors_and_page_limit_overflow() {
+        let mut seen = HashSet::new();
+        record_continuation(&mut seen, "first").unwrap();
+        assert!(record_continuation(&mut seen, "first").is_err());
+        for page in 1..MAX_CONTINUATION_PAGES {
+            record_continuation(&mut seen, &format!("page-{page}")).unwrap();
+        }
+        assert!(record_continuation(&mut seen, "overflow").is_err());
+    }
+
+    #[test]
     fn enforces_track_limits_on_initial_and_continuation_pages() {
         let row = serde_json::json!({"playlistVideoRenderer": {
             "videoId": "Dtbfj8uJyH4", "title": {"simpleText": "Song"}, "lengthSeconds": "90"
@@ -526,6 +599,7 @@ mod tests {
         let PlaylistPage {
             tracks,
             continuation,
+            ..
         } = page(&rows).unwrap();
         assert_eq!(
             tracks

@@ -4,7 +4,7 @@ use http::HeaderMap;
 use url::Url;
 
 use crate::{
-    Metadata, ResolveError,
+    Album, Metadata, ResolveError, SearchQuery, SearchTrack,
     stream::{AudioFormat, AudioStream, OpenAudioFuture},
 };
 
@@ -18,6 +18,13 @@ pub type MetadataFuture<'a> =
 /// Playlist metadata, or `None` when the URL is not a playlist.
 pub type PlaylistFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Vec<Metadata>>, ResolveError>> + Send + 'a>>;
+
+/// A metadata-only, limited search page.
+pub type SearchFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<SearchTrack>, ResolveError>> + Send + 'a>>;
+/// An ordered complete album, or `None` when the URL is not an album.
+pub type AlbumFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Album>, ResolveError>> + Send + 'a>>;
 
 /// Adapter for a source of media metadata and audio.
 ///
@@ -59,6 +66,29 @@ pub type PlaylistFuture<'a> =
 /// }
 /// ```
 pub trait Provider: Send + Sync {
+    /// Stable source name used for explicit search selection; empty means URL-only.
+    fn source(&self) -> &'static str {
+        ""
+    }
+
+    /// Metadata-only discovery. Unsupported discovery is an error, never an empty page.
+    fn search<'a>(
+        &'a self,
+        _query: &'a SearchQuery,
+        _credential: Option<&'a http::HeaderValue>,
+    ) -> SearchFuture<'a> {
+        Box::pin(async { Err(ResolveError::NotImplemented) })
+    }
+
+    /// Recognize album URLs before track resolution. Non-album URLs return `None`.
+    fn album<'a>(
+        &'a self,
+        _url: &'a Url,
+        _credential: Option<&'a http::HeaderValue>,
+    ) -> AlbumFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Checks whether this adapter owns the URL. This check performs no I/O.
     fn supports(&self, url: &Url) -> bool;
 
@@ -151,6 +181,42 @@ pub struct Providers {
 }
 
 impl Providers {
+    /// Search exactly one named adapter; credentials never reach other adapters.
+    pub async fn search(
+        &self,
+        source: &str,
+        query: &SearchQuery,
+        headers: &HeaderMap,
+    ) -> Result<Vec<SearchTrack>, ResolveError> {
+        let provider = self
+            .adapters
+            .iter()
+            .find(|provider| !source.is_empty() && provider.source() == source)
+            .ok_or(ResolveError::UnsupportedSource)?;
+        let tracks = provider
+            .search(query, provider_credential(provider.as_ref(), headers))
+            .await?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(tracks
+            .into_iter()
+            .filter(|track| seen.insert((track.metadata.source, track.metadata.id.clone())))
+            .take(query.limit())
+            .collect())
+    }
+
+    /// Resolve an album through its owning adapter, without opening audio.
+    /// Non-album URLs return `None`; invalid URLs and catalog failures are errors.
+    pub async fn album(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+    ) -> Result<Option<Album>, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .album(&url, provider_credential(provider, headers))
+            .await
+    }
+
     /// Resolves a playlist through its owning adapter, or returns `None` for a track.
     /// Applies the same URL validation and credential selection as [`Self::metadata`].
     pub async fn playlist(

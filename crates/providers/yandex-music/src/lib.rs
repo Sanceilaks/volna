@@ -5,6 +5,7 @@
 //! The token is sent only to the catalog.
 
 mod audio;
+mod discovery;
 mod error;
 mod link;
 mod playlist;
@@ -111,6 +112,26 @@ impl Default for YandexMusic {
 }
 
 impl Provider for YandexMusic {
+    fn source(&self) -> &'static str {
+        "yandex-music"
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a volna_core::SearchQuery,
+        credential: Option<&'a HeaderValue>,
+    ) -> volna_core::SearchFuture<'a> {
+        Box::pin(self.discover(query, credential))
+    }
+
+    fn album<'a>(
+        &'a self,
+        url: &'a Url,
+        credential: Option<&'a HeaderValue>,
+    ) -> volna_core::AlbumFuture<'a> {
+        Box::pin(self.resolve_album(url, credential))
+    }
+
     fn playlist<'a>(
         &'a self,
         url: &'a Url,

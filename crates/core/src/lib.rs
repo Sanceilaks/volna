@@ -8,7 +8,10 @@ mod provider;
 mod stream;
 
 pub use log_url::loggable_url;
-pub use provider::{MetadataFuture, MetadataIdentity, PlaylistFuture, Provider, Providers};
+pub use provider::{
+    AlbumFuture, MetadataFuture, MetadataIdentity, PlaylistFuture, Provider, Providers,
+    SearchFuture,
+};
 pub use stream::{AudioFormat, AudioStream, OpenAudioFuture};
 
 use serde::Serialize;
@@ -49,6 +52,54 @@ pub struct Metadata {
     pub duration_ms: Option<u64>,
     /// URL of the artwork, when available.
     pub artwork_url: Option<String>,
+}
+
+/// A discovery result with a canonical URL usable by the stream endpoint.
+#[derive(Debug, Serialize)]
+pub struct SearchTrack {
+    /// Existing normalized track fields; flattened only on discovery responses.
+    #[serde(flatten)]
+    pub metadata: Metadata,
+    pub url: String,
+}
+
+/// An ordered, complete album catalog, excluding explicitly unavailable tracks.
+#[derive(Debug, Serialize)]
+pub struct Album {
+    /// Source catalog title, or an adapter-specific fallback.
+    pub name: String,
+    /// Playable tracks in the source's disc/track order, including repeats.
+    pub tracks: Vec<SearchTrack>,
+}
+
+/// Validated, bounded discovery input. Search returns one limited page, not a catalog.
+#[derive(Debug)]
+pub struct SearchQuery {
+    query: String,
+    limit: usize,
+}
+
+impl SearchQuery {
+    /// Trim and validate a 1–512 byte query and a result limit of 1–50.
+    pub fn new(query: &str, limit: usize) -> Result<Self, ResolveError> {
+        let query = query.trim();
+        if query.is_empty() || query.len() > 512 || !(1..=50).contains(&limit) {
+            return Err(ResolveError::UnsupportedPath("invalid_search"));
+        }
+        Ok(Self {
+            query: query.into(),
+            limit,
+        })
+    }
+
+    /// Trimmed user query.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+    /// Maximum number of results in this page.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
 }
 
 /// Failures reported while selecting a provider or opening a media operation.

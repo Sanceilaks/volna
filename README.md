@@ -70,9 +70,22 @@ Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the sourc
 
 ### 📋 Playlist metadata
 Pass a playlist link to `/api/v1/metadata` to get an ordered array of tracks from
-any of the four sources. Streaming and Lavalink still operate on single tracks.
+any of the four sources. Streaming still operates on single tracks.
 See the [API reference](docs/api.md#playlist-metadata) for supported links and
 provider limits, including Spotify's public embed catalog.
+
+### 🔎 Search and albums
+Search YouTube, SoundCloud or Yandex Music with
+`/api/v1/search?source=youtube&query=music&limit=10`. Each result includes a
+playable source URL; no audio is downloaded. Queries are limited to 512 UTF-8
+bytes and results to 1–50 (default 10), from the first search page.
+Album links load ordered track arrays through `/api/v1/metadata`.
+Lavalink supports `ytsearch:`, `scsearch:` and album collections.
+Yandex needs a request token. Spotify search is unsupported; album metadata
+requires a verifiably complete public embed catalog. YouTube Music albums use
+their public `OLAK5uy_...` playlist links, not `/browse/...` links.
+See the [capability matrix and examples](docs/api.md#search-and-albums) for
+supported links, pagination limits and errors.
 
 ### 🔌 One server, three dialects
 | You are | You use |
@@ -175,7 +188,7 @@ Volna already turns links into music. We're nowhere near done.
 **On the roadmap:**
 
 - 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
-- 🔎 **Search and albums**
+- 🔎 **More discovery capabilities**, including authorized Spotify search
 - ⏩ **Seeking** via byte-range requests
 - 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
 - 🔑 **Auth**, plus a **credential store** for your source accounts

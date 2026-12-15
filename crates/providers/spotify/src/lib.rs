@@ -90,6 +90,45 @@ impl Spotify {
 }
 
 impl Provider for Spotify {
+    fn source(&self) -> &'static str {
+        "spotify"
+    }
+
+    fn album<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::AlbumFuture<'a> {
+        Box::pin(async move {
+            if !url
+                .path_segments()
+                .is_some_and(|segments| segments.into_iter().any(|part| part == "album"))
+            {
+                return Ok(None);
+            }
+            let id = item_id(url, "album")?;
+            let html = self.embed_page("album", id).await?;
+            let entity = embed::entity(&html)?;
+            let name = entity
+                .get("name")
+                .or_else(|| entity.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Spotify album")
+                .to_owned();
+            let tracks = playlist::collection_metadata(&html, id, "album")?;
+            Ok(Some(volna_core::Album {
+                name,
+                tracks: tracks
+                    .into_iter()
+                    .map(|metadata| volna_core::SearchTrack {
+                        url: format!("https://open.spotify.com/track/{}", metadata.id),
+                        metadata,
+                    })
+                    .collect(),
+            }))
+        })
+    }
+
     fn playlist<'a>(
         &'a self,
         url: &'a Url,
