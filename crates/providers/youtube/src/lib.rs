@@ -371,6 +371,26 @@ impl Default for YouTube {
 }
 
 impl Provider for YouTube {
+    fn source(&self) -> &'static str {
+        "youtube"
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a volna_core::SearchQuery,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::SearchFuture<'a> {
+        Box::pin(self.discover(query))
+    }
+
+    fn album<'a>(
+        &'a self,
+        url: &'a Url,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::AlbumFuture<'a> {
+        Box::pin(self.resolve_album(url))
+    }
+
     fn playlist<'a>(
         &'a self,
         url: &'a Url,

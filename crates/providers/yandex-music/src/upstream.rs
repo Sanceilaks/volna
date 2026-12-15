@@ -202,6 +202,74 @@ mod tests {
     use super::same_origin;
     use crate::YandexMusic;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn discovery_metadata_uses_one_request_and_keeps_tokens_out_of_urls() {
+        for album in [false, true] {
+            let body = if album {
+                r#"{"result":{"title":"Album","trackCount":2,"volumes":[[{"id":20,"title":"First"},{"id":21,"title":"Second"}]]}}"#
+            } else {
+                r#"{"result":{"tracks":{"results":[{"id":20,"title":"First"},{"id":21,"title":"Second"}]}}}"#
+            };
+            let (base, recorded) = serve(200, "", body).await;
+            let provider = YandexMusic::with_base(base);
+            let header = HeaderValue::from_static("secret-token");
+            let started = std::time::Instant::now();
+            if album {
+                let url = Url::parse("https://music.yandex.ru/album/42").unwrap();
+                let result = provider.album(&url, Some(&header)).await.unwrap().unwrap();
+                assert_eq!(result.tracks.len(), 2);
+                assert_eq!(result.tracks[0].url, "https://music.yandex.ru/track/20");
+            } else {
+                let query = volna_core::SearchQuery::new("Музыка", 2).unwrap();
+                assert_eq!(
+                    provider.search(&query, Some(&header)).await.unwrap().len(),
+                    2
+                );
+            }
+            println!(
+                "local fixture album={album} elapsed_us={} catalog_requests=1 media_requests=0",
+                started.elapsed().as_micros()
+            );
+            let raw = recorded.await.unwrap();
+            let (request_line, rest) = raw.split_once("\r\n").unwrap();
+            assert!(!request_line.contains("secret-token"));
+            assert_eq!(
+                header_value(rest, "authorization"),
+                Some("OAuth secret-token")
+            );
+            if album {
+                assert_eq!(request_line, "GET /albums/42/with-tracks HTTP/1.1");
+            } else {
+                assert!(request_line.starts_with("GET /search?"));
+                assert!(request_line.contains("page=0"));
+                assert!(request_line.contains("page-size=2"));
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn search_redirect_cannot_forward_the_request_token() {
+        let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let location = format!("location: http://{}/steal\r\n", trap.local_addr().unwrap());
+        let (base, recorded) = serve(302, &location, "").await;
+        let provider = YandexMusic::with_base(base);
+        let query = volna_core::SearchQuery::new("music", 10).unwrap();
+        assert_eq!(
+            provider
+                .search(&query, Some(&HeaderValue::from_static("secret-token")))
+                .await
+                .unwrap_err()
+                .code(),
+            "yandex_unavailable"
+        );
+        assert!(
+            timeout(Duration::from_millis(100), trap.accept())
+                .await
+                .is_err()
+        );
+        recorded.await.unwrap();
+    }
+
     #[test]
     fn credential_origin_stays_on_the_api_host() {
         let base = Url::parse("https://api.music.yandex.net").expect("api origin");

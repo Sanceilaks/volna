@@ -27,6 +27,13 @@ impl SoundCloud {
         &self,
         url: &Url,
     ) -> Result<Option<Vec<Metadata>>, Failure> {
+        Ok(self.resolve_set(url).await?.map(|(_, tracks)| tracks))
+    }
+
+    pub(super) async fn resolve_set(
+        &self,
+        url: &Url,
+    ) -> Result<Option<(String, Vec<Metadata>)>, Failure> {
         let Some(page) = playlist_url(url)? else {
             return Ok(None);
         };
@@ -44,7 +51,7 @@ impl SoundCloud {
         if playlist.kind != "playlist" {
             return Err(Failure::UnsupportedPath);
         }
-        if playlist.track_count != playlist.tracks.len() {
+        if playlist.track_count != playlist.tracks.len() || playlist.tracks.len() > 10_000 {
             return Err(Failure::BadResponse);
         }
         let mut entries = Vec::with_capacity(playlist.tracks.len());
@@ -98,7 +105,10 @@ impl SoundCloud {
                 }
             })
             .collect::<Result<_, _>>()?;
-        Ok(Some(tracks))
+        Ok(Some((
+            playlist.title.unwrap_or_else(|| "SoundCloud set".into()),
+            tracks,
+        )))
     }
 
     async fn hydrate_track(&self, id: u64, secret: Option<&str>) -> Result<Metadata, Failure> {
@@ -137,6 +147,7 @@ enum Entry {
 #[derive(Deserialize)]
 struct Playlist {
     kind: String,
+    title: Option<String>,
     track_count: usize,
     tracks: Vec<Value>,
 }

@@ -54,7 +54,77 @@ If the embed reports a total larger than its catalog, the request fails with
 Upstream document size limits can also reject very large playlists.
 
 Playlist lookups bypass the single-track Redis cache. Single-track responses,
-streaming, downloads, and Lavalink behavior are unchanged.
+streaming and downloads are unchanged.
+
+### Search and albums
+
+```sh
+curl -fsS --get http://127.0.0.1:8080/api/v1/search \
+  --data-urlencode 'source=youtube' \
+  --data-urlencode 'query=Музыка' \
+  --data-urlencode 'limit=10'
+curl -fsS --get http://127.0.0.1:8080/api/v1/metadata \
+  -H 'X-Yandex-Music-Token: …' \
+  --data-urlencode 'url=https://music.yandex.ru/album/42'
+```
+
+`GET /api/v1/search` requires `source` and `query`. Queries are trimmed and must
+contain 1–512 UTF-8 bytes. `limit` defaults to 10 and must be 1–50.
+Invalid/missing parameters, unknown parameters (including `cursor` and `offset`),
+and invalid limits return `400 {"error":"invalid_search"}`.
+An unknown source returns `400 unsupported_source`; a registered source without
+search support returns `501 not_implemented`. There is no implicit fan-out.
+
+Search returns an array of the existing metadata fields **plus `url`**, a
+canonical source URL usable with `/api/v1/stream?url=...`. SoundCloud uses its
+public numeric track API URL rather than guessing a permalink. Empty results
+return `[]`. Provider relevance order is preserved; duplicate source/ID pairs
+are removed, while distinct recordings/versions keep their own IDs. Filtering
+and deduplication can produce fewer than `limit` results.
+Only the first limited upstream page is returned. No continuation is exposed
+and no claim of an exhaustive search is made.
+
+Album URLs return the same ordered metadata array as playlists, not a new
+single-track shape. Disc/track order and repeated entries are preserved;
+explicitly unavailable entries are skipped and an empty album returns `[]`.
+Malformed links return the provider's `*_unsupported_path`; missing/unavailable
+albums return `404` (`yandex_album_unavailable` when explicitly marked unavailable).
+Incomplete Yandex and Spotify catalogs return `502 yandex_album_incomplete`
+or `spotify_album_incomplete`, never a partial success.
+YouTube also rejects a collection whose explicitly reported video count does not
+match the encountered entries (`502 youtube_collection_incomplete`).
+
+| Provider/source | Search | Album links | Pagination and limits | Credentials and metadata |
+| --- | --- | --- | --- | --- |
+| `youtube` | Public YouTube video results | YouTube / YouTube Music `/playlist?list=OLAK5uy_...` and watch links with that list | Search: initial page only. Albums: up to 100 continuations / 10,000 tracks; repeated tokens fail | None. Title, channel, duration and thumbnail; unavailable/live/upcoming entries excluded |
+| `soundcloud` | Public track search | Existing `/<user>/sets/<name>` and API `/playlists/<id>` links, including album sets | Search: first page. Sets: complete embedded list, at most 10,000 items; missing track details hydrated with concurrency 8 | None. Title, publisher/uploader, duration and artwork where available |
+| `yandex-music` | Catalog track search | `/album/<numeric-id>` | Search: page 0 only. Albums: ordered volumes, at most 10,000 entries, catalog count must match | Request-scoped `X-Yandex-Music-Token`. Existing track metadata fields |
+| `spotify` | Unsupported (`501`) | `/album/<id>`, localized and embed variants | Public embed only, at most 10,000 tracks; a matching explicit `trackCount` is required, otherwise `502 spotify_album_incomplete` | No credentials for public URLs. Embed title, subtitle artist and duration; artwork may be absent |
+
+Spotify's public embed is not an authorized search/ISRC API. OAuth-backed
+discovery is not implemented, and no credentials are made mandatory for existing
+public links. Spotify streaming still uses YouTube matching, **not native Spotify
+playback**. YouTube Music's `/browse/...` album links and dedicated Music search
+(`ytmsearch:`) are not supported; use its public album playlist URL.
+
+Search and album metadata never open audio, bypass Redis, and use
+`Cache-Control: no-store`. Clients must resend their provider token when streaming
+a chosen track. Existing pooled clients, per-request timeouts, origin/redirect
+validation and body limits apply: YouTube documents 6 MiB, SoundCloud API 1 MiB,
+Yandex discovery 8 MiB and Spotify embeds 2 MiB. Album pagination is sequential;
+dropping the request drops in-flight metadata reads.
+
+The examples above are opt-in upstream smoke checks, not CI tests. Local fixtures
+cover discovery without real service access. To measure a release-build
+search/album lookup and its upstream request count:
+
+```sh
+cargo test --locked --release -p volna-yandex-music \
+  discovery_metadata_uses_one_request_and_keeps_tokens_out_of_urls -- --nocapture
+```
+
+These are local fixture timings, not production network latency. Both operations
+make one catalog request and zero media requests, with no per-track lookups.
 
 The same URL streamed, or saved:
 
@@ -103,6 +173,15 @@ curl -fsS --get http://127.0.0.1:8080/v4/loadtracks \
 
 `isSeekable` is false. An unknown track, a bad URL, or a page that is not a track comes back as `{"loadType":"empty","data":null}`. A missing or rejected token comes back as `loadType: error`, with the Volna error code in `cause`.
 
+`ytsearch:<query>` and `scsearch:<query>` load up to 10 search results as
+`{"loadType":"search","data":[<track>,...]}`; empty results use `empty` and
+lookup/validation failures use `error`. Supported album links use `loadType:
+playlist`, with `data.info` containing `name` and `selectedTrack: -1`,
+`data.pluginInfo: {}`, and `data.tracks` containing encoded individual tracks.
+Each search/album track has its own canonical `info.uri` and source identifier.
+Empty albums retain a collection with `tracks: []`. YouTube album collection
+names use the catalog title or the fallback label `YouTube Music album`.
+
 `GET /v4/decodetrack?encodedTrack=` reads one encoded track. `POST /v4/decodetracks` reads a JSON array of them. `GET /v4/websocket` returns `501`: this process does not join a voice channel or keep a player session.
 
 ## Downloads
@@ -133,13 +212,15 @@ Formats that would require conversion, and the `codec`, `time`, `items`, and
 | Hosts | `music.yandex.ru`, `music.yandex.com` | `soundcloud.com` (`www.` and `m.` too), `on.soundcloud.com`, `api.soundcloud.com`, `api-v2.soundcloud.com`, `w.soundcloud.com`, `player.soundcloud.com`, `p.soundcloud.com` |
 | A track | `/album/<album>/track/<track>` or `/track/<track>` | `/<user>/<track>`, an optional private `/<secret>`, a short link that is one track, `/tracks/<id>`, or a player embed `?url=` |
 
-`www.music.yandex.ru` is not a Yandex track host. Profiles, album pages, and
-stations are rejected. Playlists and sets are supported only by native metadata.
+`www.music.yandex.ru` is not a Yandex track host. Profiles and stations are
+rejected. Albums are metadata collections, not streamable single tracks.
+Non-album playlists remain supported only by native metadata.
 
 YouTube accepts `/watch?v=<video-id>` on `youtube.com`, `www.youtube.com`,
 `m.youtube.com` and `music.youtube.com`, and `youtu.be/<video-id>`. A watch
 link with a playlist parameter loads the playlist for native metadata and only
-the specified video for streaming and Lavalink. The adapter
+the specified video for streaming. Lavalink loads album lists as collections
+and otherwise resolves the specified video. The adapter
 supports public, on-demand videos with a direct audio format available to the
 anonymous client. YouTube can restrict playback by video, location, or server
 IP. Live streams, live replays, and videos requiring sign-in are outside this
@@ -156,7 +237,8 @@ If the search returns no candidate videos, streaming returns
 `spotify_youtube_no_match`. If playback fails for every candidate, streaming
 returns a playback error. When a format is requested, Volna advances past a
 video that lacks that format. Playlist metadata is supported as described above;
-album and podcast links are outside this contract.
+album metadata is supported under the restrictions above; podcast links are
+outside this contract.
 
 ## Errors
 

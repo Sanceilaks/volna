@@ -34,8 +34,37 @@ pub(crate) struct DecodeQuery {
 #[serde(tag = "loadType", content = "data", rename_all = "lowercase")]
 enum LoadResult {
     Track(Track),
+    Search(Vec<Track>),
+    Playlist(Collection),
     Empty(()),
     Error(LoadError),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Collection {
+    info: CollectionInfo,
+    plugin_info: serde_json::Map<String, serde_json::Value>,
+    tracks: Vec<Track>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionInfo {
+    name: String,
+    selected_track: i32,
+}
+
+fn encode_discovered(tracks: Vec<volna_core::SearchTrack>) -> Result<Vec<Track>, ResolveError> {
+    tracks
+        .into_iter()
+        .map(|track| {
+            let info = TrackInfo::from_metadata(track.metadata, track.url);
+            let encoded =
+                codec::encode(&info).ok_or(ResolveError::Upstream("invalid_track_metadata"))?;
+            Ok(Track::new(encoded, info))
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -120,6 +149,47 @@ pub(crate) async fn load_tracks(
     Query(query): Query<LoadQuery>,
     headers: HeaderMap,
 ) -> Response {
+    let search = [("ytsearch:", "youtube"), ("scsearch:", "soundcloud")]
+        .into_iter()
+        .find_map(|(prefix, source)| {
+            query
+                .identifier
+                .strip_prefix(prefix)
+                .map(|query| (source, query))
+        });
+    if let Some((source, text)) = search {
+        let result = async {
+            let query = volna_core::SearchQuery::new(text, 10)?;
+            encode_discovered(state.providers.search(source, &query, &headers).await?)
+        }
+        .await;
+        return no_store(
+            Json(match result {
+                Ok(tracks) if tracks.is_empty() => LoadResult::Empty(()),
+                Ok(tracks) => LoadResult::Search(tracks),
+                Err(error) => load_failure(error),
+            })
+            .into_response(),
+        );
+    }
+    match state.providers.album(&query.identifier, &headers).await {
+        Ok(Some(album)) => {
+            let result = match encode_discovered(album.tracks) {
+                Ok(tracks) => LoadResult::Playlist(Collection {
+                    info: CollectionInfo {
+                        name: album.name,
+                        selected_track: -1,
+                    },
+                    plugin_info: Default::default(),
+                    tracks,
+                }),
+                Err(error) => load_failure(error),
+            };
+            return no_store(Json(result).into_response());
+        }
+        Ok(None) => {}
+        Err(error) => return no_store(Json(load_failure(error)).into_response()),
+    }
     let result = match cache::cached_metadata(
         &state.providers,
         state.metadata_cache.as_ref(),
@@ -147,6 +217,9 @@ pub(crate) async fn load_tracks(
 
 fn load_failure(error: ResolveError) -> LoadResult {
     match error {
+        ResolveError::UnsupportedPath("invalid_search") => {
+            LoadError::result("Invalid search query", "common", "invalid_search")
+        }
         ResolveError::InvalidUrl
         | ResolveError::UnsupportedSource
         | ResolveError::UnsupportedPath(_)
