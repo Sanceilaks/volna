@@ -2,6 +2,7 @@
 
 use std::{collections::HashSet, time::Instant};
 
+use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 use volna_core::{Metadata, ResolveError};
@@ -36,7 +37,7 @@ impl YouTube {
         request: Request<'_>,
         id: &str,
     ) -> Result<Vec<Metadata>, ResolveError> {
-        let mut page = self.playlist_first_page(request, id).await?;
+        let (mut page, client) = self.playlist_first_page(request, id).await?;
         let mut tracks = Vec::new();
         let mut seen = HashSet::new();
         loop {
@@ -47,7 +48,7 @@ impl YouTube {
             if seen.len() >= MAX_CONTINUATION_PAGES || !seen.insert(token.clone()) {
                 return Err(BAD_RESPONSE);
             }
-            page = self.playlist_continuation(request, &token).await?;
+            page = self.playlist_continuation(request, &token, &client).await?;
         }
     }
 
@@ -55,29 +56,40 @@ impl YouTube {
         &self,
         request: Request<'_>,
         id: &str,
-    ) -> Result<PlaylistPage, ResolveError> {
+    ) -> Result<(PlaylistPage, BrowseClient), ResolveError> {
         let mut endpoint = Url::parse(WEB).expect("constant YouTube origin");
         endpoint.set_path("/playlist");
         endpoint.query_pairs_mut().append_pair("list", id);
         let bytes = self
             .playlist_document(request, self.http.get(endpoint))
             .await?;
-        let data = initial_data(&String::from_utf8_lossy(&bytes))?;
-        page(initial_rows(&data)?)
+        let html = String::from_utf8_lossy(&bytes);
+        let data = initial_data(&html)?;
+        Ok((page(initial_rows(&data)?)?, BrowseClient::from_page(&html)))
     }
 
     async fn playlist_continuation(
         &self,
         request: Request<'_>,
         token: &str,
+        client: &BrowseClient,
     ) -> Result<PlaylistPage, ResolveError> {
+        let version = client.version.as_deref().unwrap_or(WEB_CLIENT_VERSION);
         let body = serde_json::json!({
-            "context": {"client": {"clientName": "WEB", "clientVersion": WEB_CLIENT_VERSION, "hl": "en"}},
+            "context": {"client": {
+                "clientName": "WEB", "clientVersion": version, "hl": "en",
+                "visitorData": client.visitor_data
+            }},
             "continuation": token
         });
-        let bytes = self
-            .playlist_document(request, self.http.post(BROWSE).json(&body))
-            .await?;
+        let builder = self
+            .http
+            .post(BROWSE)
+            .header(http::header::ORIGIN, WEB)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", version)
+            .json(&body);
+        let bytes = self.playlist_document(request, builder).await?;
         let data: Value = serde_json::from_slice(&bytes).map_err(|_| BAD_RESPONSE)?;
         page(continuation_rows(&data)?)
     }
@@ -90,10 +102,35 @@ impl YouTube {
         let started = Instant::now();
         let response = builder
             .header(http::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            // Decline optional cookies on the anonymous playlist requests.
+            .header(http::header::COOKIE, "SOCS=CAI")
             .send()
             .await
             .map_err(|error| request.transport("playlist", &error))?;
         document(response, request, "playlist", started).await
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct BrowseClient {
+    #[serde(rename = "INNERTUBE_CLIENT_VERSION")]
+    version: Option<String>,
+    #[serde(rename = "VISITOR_DATA")]
+    visitor_data: Option<String>,
+}
+
+impl BrowseClient {
+    fn from_page(html: &str) -> Self {
+        html.split("ytcfg.set(")
+            .skip(1)
+            .filter_map(|config| {
+                serde_json::Deserializer::from_str(config)
+                    .into_iter::<Self>()
+                    .next()?
+                    .ok()
+            })
+            .find(|client| client.version.is_some())
+            .unwrap_or_default()
     }
 }
 
@@ -145,15 +182,22 @@ fn initial_rows(data: &Value) -> Result<&[Value], ResolveError> {
         .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
         .and_then(Value::as_array)
         .ok_or(BAD_RESPONSE)?;
-    tabs.iter()
-        .flat_map(|tab| rows_at(tab, "/tabRenderer/content/sectionListRenderer/contents"))
-        .flat_map(|section| rows_at(section, "/itemSectionRenderer/contents"))
-        .find_map(|item| {
+    for tab in tabs {
+        let sections = rows_at(tab, "/tabRenderer/content/sectionListRenderer/contents");
+        let mut items = sections
+            .iter()
+            .flat_map(|section| rows_at(section, "/itemSectionRenderer/contents"));
+        if let Some(rows) = items.clone().find_map(|item| {
             item.pointer("/playlistVideoListRenderer/contents")?
                 .as_array()
-        })
-        .map(Vec::as_slice)
-        .ok_or(BAD_RESPONSE)
+        }) {
+            return Ok(rows);
+        }
+        if items.any(|item| item.get("lockupViewModel").is_some()) {
+            return Ok(sections);
+        }
+    }
+    Err(BAD_RESPONSE)
 }
 
 fn rows_at<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
@@ -202,10 +246,21 @@ struct PlaylistPage {
 fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
     let mut tracks = Vec::new();
     let mut next = None;
-    for row in rows {
-        if let Some(item) = row.get("continuationItemRenderer") {
-            let token = item
-                .pointer("/continuationEndpoint/continuationCommand/token")
+    for row in rows.iter().flat_map(|row| {
+        row.pointer("/itemSectionRenderer/contents")
+            .and_then(Value::as_array)
+            .map_or_else(|| std::slice::from_ref(row), Vec::as_slice)
+    }) {
+        let token = row
+            .get("continuationItemRenderer")
+            .map(|item| item.pointer("/continuationEndpoint/continuationCommand/token"))
+            .or_else(|| {
+                row.get("continuationItemViewModel").map(|item| {
+                    item.pointer("/continuationCommand/innertubeCommand/continuationCommand/token")
+                })
+            });
+        if let Some(token) = token {
+            let token = token
                 .and_then(Value::as_str)
                 .filter(|token| !token.is_empty())
                 .ok_or(BAD_RESPONSE)?;
@@ -214,8 +269,17 @@ fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
             }
             continue;
         }
-        let video = row.get("playlistVideoRenderer").ok_or(BAD_RESPONSE)?;
-        if let Some(track) = video_metadata(video)? {
+        let track = if let Some(video) = row.get("playlistVideoRenderer") {
+            video_metadata(video)?
+        } else if let Some(video) = row.get("lockupViewModel") {
+            lockup_metadata(video)?
+        } else if row.get("horizontalShelfViewModel").is_some() {
+            // Browse can append a recommendation shelf after the playlist.
+            continue;
+        } else {
+            return Err(BAD_RESPONSE);
+        };
+        if let Some(track) = track {
             tracks.push(track);
         }
     }
@@ -223,6 +287,54 @@ fn page(rows: &[Value]) -> Result<PlaylistPage, ResolveError> {
         tracks,
         continuation: next,
     })
+}
+
+fn lockup_metadata(video: &Value) -> Result<Option<Metadata>, ResolveError> {
+    if video.get("contentType").and_then(Value::as_str) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
+        return Ok(None);
+    }
+    let overlays = rows_at(video, "/contentImage/thumbnailViewModel/overlays");
+    let duration_ms = overlays
+        .iter()
+        .flat_map(|overlay| rows_at(overlay, "/thumbnailBottomOverlayViewModel/badges"))
+        .filter_map(|badge| badge.pointer("/thumbnailBadgeViewModel/text")?.as_str())
+        .find_map(timestamp_ms);
+    let Some(duration_ms) = duration_ms else {
+        return Ok(None);
+    };
+    let metadata = video
+        .pointer("/metadata/lockupMetadataViewModel")
+        .ok_or(BAD_RESPONSE)?;
+    let title = metadata
+        .pointer("/title/content")
+        .and_then(Value::as_str)
+        .filter(|title| !title.trim().is_empty())
+        .ok_or(BAD_RESPONSE)?;
+    let artist = metadata
+        .pointer("/metadata/contentMetadataViewModel/metadataRows/0/metadataParts/0/text/content")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let id = video
+        .get("contentId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_video_id(id))
+        .ok_or(BAD_RESPONSE)?;
+    Ok(Some(track(id, title.to_owned(), artist, duration_ms)))
+}
+
+fn timestamp_ms(text: &str) -> Option<u64> {
+    let (minutes, seconds) = text.rsplit_once(':')?;
+    let (hours, minutes) = minutes.rsplit_once(':').unwrap_or(("0", minutes));
+    let hours = hours.parse::<u64>().ok()?;
+    let minutes = minutes.parse::<u64>().ok()?;
+    let seconds = seconds.parse::<u64>().ok()?;
+    if minutes >= 60 || seconds >= 60 {
+        return None;
+    }
+    hours
+        .checked_mul(3600)?
+        .checked_add(minutes * 60 + seconds)?
+        .checked_mul(1000)
 }
 
 fn video_metadata(video: &Value) -> Result<Option<Metadata>, ResolveError> {
@@ -245,19 +357,74 @@ fn video_metadata(video: &Value) -> Result<Option<Metadata>, ResolveError> {
         .and_then(|seconds| seconds.parse::<u64>().ok())
         .and_then(|seconds| seconds.checked_mul(1000))
         .ok_or(BAD_RESPONSE)?;
-    Ok(Some(Metadata {
+    Ok(Some(track(
+        id,
+        title,
+        video.get("shortBylineText").and_then(text),
+        duration_ms,
+    )))
+}
+
+fn track(id: &str, title: String, artist: Option<String>, duration_ms: u64) -> Metadata {
+    Metadata {
         id: id.to_owned(),
         source: "youtube",
         title,
-        artist: video.get("shortBylineText").and_then(text),
+        artist,
         duration_ms: Some(duration_ms),
         artwork_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
-    }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_video_lockups_and_their_browse_continuation() {
+        let row = serde_json::json!({"lockupViewModel": {
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentId": "Dtbfj8uJyH4",
+            "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": "Song"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                    {"metadataParts": [{"text": {"content": "Artist"}}]}
+                ]}}
+            }},
+            "contentImage": {"thumbnailViewModel": {"overlays": [
+                {"thumbnailBottomOverlayViewModel": {"badges": [
+                    {"thumbnailBadgeViewModel": {"text": "1:04:05"}}
+                ]}}
+            ]}}
+        }});
+        let token = serde_json::json!({"continuationItemViewModel": {
+            "continuationCommand": {"innertubeCommand": {
+                "continuationCommand": {"token": "next-page"}
+            }}
+        }});
+        let data = serde_json::json!({"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[
+            {"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+                {"itemSectionRenderer":{"contents":[row]}}, token
+            ]}}}}
+        ]}}});
+        let first = page(initial_rows(&data).unwrap()).unwrap();
+        assert_eq!(first.continuation.as_deref(), Some("next-page"));
+        assert_eq!(first.tracks[0].id, "Dtbfj8uJyH4");
+        assert_eq!(first.tracks[0].artist.as_deref(), Some("Artist"));
+        assert_eq!(first.tracks[0].duration_ms, Some(3_845_000));
+
+        let continuation = serde_json::json!({"onResponseReceivedActions":[
+            {"appendContinuationItemsAction":{"continuationItems":[row, row,
+                {"itemSectionRenderer":{"contents":[
+                    {"horizontalShelfViewModel":{"items":[row]}}
+                ]}}
+            ]}}
+        ]});
+        let last = page(continuation_rows(&continuation).unwrap()).unwrap();
+        assert_eq!(last.tracks.len(), 2);
+        assert_eq!(last.tracks[0].id, last.tracks[1].id);
+        assert!(last.continuation.is_none());
+    }
 
     #[test]
     fn enforces_track_limits_on_initial_and_continuation_pages() {

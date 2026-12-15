@@ -81,6 +81,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reports_an_embed_error_page_as_not_found() {
+        let page = r#"<script id="__NEXT_DATA__" type="application/json">
+        {"props":{"pageProps":{"status":404,"title":"Page not found"}},
+         "page":"/playlist/[id]","query":{"id":"5NH20mqK3oqinDhaLMNKo7"}}
+        </script>"#;
+        assert!(matches!(
+            metadata(page, "5NH20mqK3oqinDhaLMNKo7"),
+            Err(ResolveError::NotFound("spotify_not_found"))
+        ));
+    }
+
+    #[test]
     fn reads_playlist_embed_and_preserves_duplicate_tracks() {
         let page = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
             "type":"playlist","id":"37i9dQZF1DXcBWIGoYBM5M","trackCount":2,

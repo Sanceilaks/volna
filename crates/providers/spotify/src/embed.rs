@@ -61,11 +61,18 @@ pub(super) fn entity(html: &str) -> Result<serde_json::Value, ResolveError> {
         .captures(html)
         .and_then(|capture| capture.get(1))
         .ok_or(BAD_RESPONSE)?;
-    let page: serde_json::Value =
+    let mut page: serde_json::Value =
         serde_json::from_str(payload.as_str()).map_err(|_| BAD_RESPONSE)?;
-    page.pointer("/props/pageProps/state/data/entity")
-        .filter(|value| !value.is_null())
-        .cloned()
+    if matches!(
+        page.pointer("/props/pageProps/status")
+            .and_then(serde_json::Value::as_u64),
+        Some(404 | 410)
+    ) {
+        return Err(NOT_FOUND);
+    }
+    page.pointer_mut("/props/pageProps/state/data/entity")
+        .map(serde_json::Value::take)
+        .filter(|entity| !entity.is_null())
         .ok_or(BAD_RESPONSE)
 }
 
