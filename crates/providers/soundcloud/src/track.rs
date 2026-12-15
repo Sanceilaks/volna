@@ -56,27 +56,18 @@ pub(crate) fn track_from_payload(bytes: &[u8], api_base: &Url) -> Result<Track, 
         log::debug!("soundcloud.track.failed reason=decode error={err}");
         Failure::BadResponse
     })?;
-    if wire.kind != "track" {
-        return Err(Failure::UnsupportedPath);
-    }
-    let artist = nonempty(
-        wire.publisher_metadata
-            .and_then(|publisher| publisher.artist),
-    )
-    .or_else(|| nonempty(wire.user.as_ref().and_then(|user| user.username.clone())));
-    let artwork = artwork_url(wire.artwork_url)
-        .or_else(|| artwork_url(wire.user.and_then(|user| user.avatar_url)));
+    let candidates = candidates(
+        wire.media
+            .as_ref()
+            .map(|media| media.transcodings.as_slice())
+            .unwrap_or_default(),
+        api_base,
+    );
+    let blocked = wire.policy.as_deref() == Some("BLOCK");
     Ok(Track {
-        metadata: Metadata {
-            id: wire.id.into_metadata_id()?,
-            source: SOURCE,
-            title: required_title(wire.title)?,
-            artist,
-            duration_ms: duration_ms(wire.duration),
-            artwork_url: artwork,
-        },
-        candidates: candidates(&wire.media.unwrap_or_default().transcodings, api_base),
-        blocked: wire.policy.as_deref() == Some("BLOCK"),
+        metadata: wire.into_metadata()?,
+        candidates,
+        blocked,
     })
 }
 
@@ -257,7 +248,7 @@ fn upgraded_artwork_path(path: &str) -> Option<String> {
 }
 
 #[derive(Deserialize)]
-struct Wire {
+pub(crate) struct Wire {
     kind: String,
     id: TrackId,
     #[serde(default)]
@@ -274,6 +265,29 @@ struct Wire {
     media: Option<Media>,
     #[serde(default)]
     policy: Option<String>,
+}
+
+impl Wire {
+    pub(crate) fn into_metadata(self) -> Result<Metadata, Failure> {
+        if self.kind != "track" {
+            return Err(Failure::UnsupportedPath);
+        }
+        let artist = nonempty(
+            self.publisher_metadata
+                .and_then(|publisher| publisher.artist),
+        )
+        .or_else(|| nonempty(self.user.as_ref().and_then(|user| user.username.clone())));
+        let artwork = artwork_url(self.artwork_url)
+            .or_else(|| artwork_url(self.user.and_then(|user| user.avatar_url)));
+        Ok(Metadata {
+            id: self.id.into_metadata_id()?,
+            source: SOURCE,
+            title: required_title(self.title)?,
+            artist,
+            duration_ms: duration_ms(self.duration),
+            artwork_url: artwork,
+        })
+    }
 }
 
 #[derive(Deserialize)]

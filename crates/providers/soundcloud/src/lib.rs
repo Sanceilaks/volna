@@ -29,18 +29,7 @@ use crate::track::track_from_payload;
 use crate::upstream::{build_api, build_media, build_web, fetch_api, resolve_url};
 
 fn is_soundcloud_host(host: &str) -> bool {
-    matches!(
-        host,
-        "soundcloud.com"
-            | "www.soundcloud.com"
-            | "m.soundcloud.com"
-            | "on.soundcloud.com"
-            | "api.soundcloud.com"
-            | "api-v2.soundcloud.com"
-            | "w.soundcloud.com"
-            | "player.soundcloud.com"
-            | "p.soundcloud.com"
-    )
+    link::classify_host(host).is_some()
 }
 
 /// SoundCloud adapter.
