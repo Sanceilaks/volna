@@ -103,8 +103,8 @@ match the encountered entries (`502 youtube_collection_incomplete`).
 
 Spotify's public embed is not an authorized search/ISRC API. OAuth-backed
 discovery is not implemented, and no credentials are made mandatory for existing
-public links. Spotify streaming still uses YouTube matching, **not native Spotify
-playback**. YouTube Music's `/browse/...` album links and dedicated Music search
+public links. Spotify streaming uses SoundCloud matching with YouTube fallback,
+**not native Spotify playback**. YouTube Music's `/browse/...` album links and dedicated Music search
 (`ytmsearch:`) are not supported; use its public album playlist URL.
 
 Search and album metadata never open audio, bypass Redis, and use
@@ -199,7 +199,7 @@ curl -fL --get -o track.m4a http://127.0.0.1:8080/ \
 
 M4A returns MPEG-4 audio with `Content-Type: audio/mp4`. For YouTube, Volna
 selects a compatible AAC representation before opening the audio. Spotify
-links use the requested format when attempting YouTube results. Other sources
+links use the requested format when attempting SoundCloud and YouTube results. Other sources
 can serve their selected audio when it already matches the requested format.
 Formats that would require conversion, and the `codec`, `time`, `items`, and
 `retranscode` options, return `501`.
@@ -229,14 +229,32 @@ contract. The container runs the bundled EJS player-script solver in QuickJS-NG.
 Spotify accepts `https://open.spotify.com/track/<id>`, including Spotify's
 localized track URLs and embed links. Metadata and Lavalink track loading use
 Spotify's public embed catalog and keep the Spotify ID, artist credits, duration,
-and artwork. When streaming or downloading, Volna searches YouTube by the
-track title and adds the lead artist when available. It tries videos in order
-on the first results page and returns the first audio stream it can open.
-The result can be a different recording or version of the Spotify track.
-If the search returns no candidate videos, streaming returns
-`spotify_youtube_no_match`. If playback fails for every candidate, streaming
-returns a playback error. When a format is requested, Volna advances past a
-video that lacks that format. Playlist metadata is supported as described above;
+and artwork, regardless of the audio provider. Single tracks and tracks loaded
+from playlists or albums share the same playback policy:
+
+1. Search one SoundCloud page (at most five candidates) by title and full artist
+   credits. Require equal Unicode-lowercased, punctuation/whitespace-normalized
+   titles and artist credits, preserving version words. Both durations must be
+   known, positive, and within 5 seconds or 5% of Spotify's duration, whichever
+   is smaller. Missing evidence is not a match; no ISRC is inferred.
+2. Try suitable candidates in search order, opening only until one succeeds in
+   the requested format. Success skips YouTube entirely.
+3. Empty/unsuitable results, unavailable audio/formats, upstream errors or the
+   **8-second total SoundCloud discovery/opening deadline** trigger YouTube.
+   The existing YouTube lookup searches by title and lead artist, then opens the
+   first playable video on its first results page, skipping incompatible formats.
+   Its total discovery/opening deadline is **15 seconds**.
+
+These are heuristic matches, not proof of the same recording. The unchanged
+YouTube fallback can return a different version. The deadlines cancel pending
+resolution work, not an already opened media transfer; transfer errors do not
+switch sources mid-stream. Direct SoundCloud/YouTube links are unchanged.
+If neither source has a playable match, return `404 spotify_playback_no_match`;
+if resolution encounters an upstream failure/timeout and fallback fails, return
+`502 spotify_playback_unavailable`. A final incompatible-format result remains
+`501 audio_format_unavailable`.
+
+Playlist metadata is supported as described above;
 album metadata is supported under the restrictions above; podcast links are
 outside this contract.
 
@@ -263,7 +281,8 @@ Native and download failures are JSON.
 | YouTube or its audio host failed, or its response could not be read | 502 | `youtube_unavailable`, `youtube_bad_response` |
 | YouTube player challenge could not be solved or the solver was busy | 502 | `youtube_solver_failed`, `youtube_solver_busy` |
 | Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
-| Spotify track, Spotify playlist, or a candidate YouTube video could not be found | 404 | `spotify_not_found`, `spotify_youtube_no_match` |
+| Spotify track/playlist not found, or neither playback provider has a match | 404 | `spotify_not_found`, `spotify_playback_no_match` |
+| Spotify playback providers failed or exceeded their resolution deadlines | 502 | `spotify_playback_unavailable` |
 | Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
 | Spotify embed reports an incomplete playlist catalog | 502 | `spotify_playlist_incomplete` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |

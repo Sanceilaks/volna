@@ -1,6 +1,7 @@
 //! Spotify track and public playlist metadata, with track playback supplied by the server.
 
 mod embed;
+mod playback;
 mod playlist;
 
 use std::time::Duration;
@@ -30,6 +31,22 @@ pub struct Spotify {
 }
 
 impl Spotify {
+    /// Use registered SoundCloud discovery/audio before the supplied YouTube lookup.
+    /// The registry snapshot shares adapter clients, but must not contain this adapter.
+    pub fn with_playback(
+        providers: volna_core::Providers,
+        youtube: impl Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let playback = std::sync::Arc::new(playback::Playback::new(providers, Box::new(youtube)));
+        Self::new(move |track, artist, format| {
+            let playback = std::sync::Arc::clone(&playback);
+            Box::pin(async move { playback.open(track, artist, format).await })
+        })
+    }
+
     /// Build a public catalog client. Audio is opened with the supplied lookup.
     pub fn new(
         open_match: impl Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static>
