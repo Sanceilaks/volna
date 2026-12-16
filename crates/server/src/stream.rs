@@ -5,22 +5,28 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use volna_core::{AudioStream, ResolveError};
+use volna_core::{AudioFormat, AudioRequest, AudioStream, ByteRange, ResolveError};
 
 use crate::routes::{AppState, MediaQuery, resolve_failure};
 
 pub(crate) async fn audio(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MediaQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     no_store(
         state
             .providers
-            .open_audio(&query.url, &headers)
+            .open_audio_request(
+                &query.url,
+                &headers,
+                AudioFormat::Original,
+                audio_request(&headers, &method),
+            )
             .await
             .map_or_else(resolve_failure, audio_response),
     )
@@ -34,9 +40,36 @@ pub(crate) fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// Avoid opening an upstream stream just to discard its body.
-pub(crate) async fn head() -> impl IntoResponse {
-    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")])
+/// Ignore malformed/multiple ranges and unsupported validators, as HTTP permits.
+/// Range applies only to GET, never HEAD.
+pub(crate) fn audio_request(headers: &HeaderMap, method: &Method) -> AudioRequest {
+    if method != Method::GET || headers.get_all(header::RANGE).iter().count() != 1 {
+        return AudioRequest::default();
+    }
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(ByteRange::parse);
+    let if_range = match headers.get(header::IF_RANGE) {
+        None => None,
+        Some(value) => {
+            let Ok(value) = value.to_str() else {
+                return AudioRequest::default();
+            };
+            if !value.starts_with('"')
+                || !value.ends_with('"')
+                || value.len() < 2
+                || value.as_bytes()[1..value.len() - 1]
+                    .iter()
+                    .any(|b| *b != 0x21 && !(0x23..=0x7e).contains(b) && *b < 0x80)
+                || headers.get_all(header::IF_RANGE).iter().count() != 1
+            {
+                return AudioRequest::default();
+            }
+            Some(value.to_owned())
+        }
+    };
+    AudioRequest { range, if_range }
 }
 
 pub(crate) fn audio_response(audio: AudioStream) -> Response {
@@ -44,10 +77,30 @@ pub(crate) fn audio_response(audio: AudioStream) -> Response {
         return resolve_failure(ResolveError::Upstream("invalid_audio_content_type"));
     };
     let content_length = audio.content_length();
+    let range = audio.range();
+    if range.is_some_and(|range| content_length != Some(range.body_length())) {
+        return resolve_failure(ResolveError::Upstream("invalid_audio_range_length"));
+    }
+    let accepts_ranges = audio.accepts_ranges();
+    let etag = audio.etag().cloned();
 
     // Axum polls the source as the transport accepts bytes and drops it with
     // the response body. Read failures abort the body after headers are sent.
     let mut response = Body::from_stream(audio).into_response();
+    response.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        HeaderValue::from_static(if accepts_ranges { "bytes" } else { "none" }),
+    );
+    if let Some(range) = range {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        response.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&range.content_range()).expect("numeric content range"),
+        );
+    }
+    if let Some(etag) = etag {
+        response.headers_mut().insert(header::ETAG, etag);
+    }
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, content_type);
@@ -94,6 +147,55 @@ mod tests {
     }
 
     impl Provider for Fixture {
+        fn open_audio_request<'a>(
+            &'a self,
+            url: &'a Url,
+            credential: Option<&'a HeaderValue>,
+            format: AudioFormat,
+            request: AudioRequest,
+        ) -> OpenAudioFuture<'a> {
+            if url.path() != "/ranges" {
+                return self.open_audio_as(url, credential, format);
+            }
+            Box::pin(async move {
+                if credential.is_none() {
+                    return Err(ResolveError::CredentialsRequired("fixture_token_required"));
+                }
+                let range = request
+                    .range
+                    .map(|r| {
+                        r.resolve(11)
+                            .ok_or(ResolveError::RangeNotSatisfiable(Some(11)))
+                    })
+                    .transpose()?;
+                let payload = match range {
+                    None => Bytes::from_static(b"firstsecond"),
+                    Some(range) => {
+                        // The fixture is a random-access source, never a prefix-discarding stream.
+                        Bytes::copy_from_slice(
+                            &b"firstsecond"[range.start() as usize..=range.end() as usize],
+                        )
+                    }
+                };
+                let source = Fixture(Arc::clone(&self.0));
+                let mut payload = Some(payload);
+                let length = payload.as_ref().unwrap().len() as u64;
+                Ok(AudioStream::new(
+                    "audio/mpeg".parse().unwrap(),
+                    Some(length),
+                    stream::poll_fn(move |_| {
+                        source.0.polls.fetch_add(1, Ordering::Relaxed);
+                        Poll::Ready(payload.take().map(Ok))
+                    }),
+                )
+                .with_range_metadata(
+                    range,
+                    true,
+                    Some(HeaderValue::from_static("\"fixture\"")),
+                ))
+            })
+        }
+
         fn supports(&self, url: &Url) -> bool {
             url.host_str() == Some("media.example")
         }
@@ -245,6 +347,177 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partial_response_remains_lazy_and_releases_source_on_disconnect() {
+        let observations = Arc::new(Observations::default());
+        let mut providers = Providers::default();
+        providers.register(Fixture(Arc::clone(&observations)));
+        let response = router(providers, None)
+            .oneshot(
+                Request::get("/api/v1/stream?url=https://media.example/ranges")
+                    .header("x-fixture-token", "fixture")
+                    .header(header::RANGE, "bytes=5-7")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(observations.polls.load(Ordering::Relaxed), 0);
+        let prior_drops = observations.drops.load(Ordering::Relaxed);
+        drop(response);
+        assert_eq!(observations.drops.load(Ordering::Relaxed), prior_drops + 1);
+        assert_eq!(observations.polls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn single_ranges_have_exact_payloads_and_headers_on_native_and_ydls() {
+        for uri in [
+            "/api/v1/stream?url=https%3A%2F%2Fmedia.example%2Franges",
+            "/?url=https%3A%2F%2Fmedia.example%2Franges",
+            "/mp3/https://media.example/ranges",
+        ] {
+            let mut providers = Providers::default();
+            providers.register(Fixture(Arc::new(Observations::default())));
+            let response = router(providers, None)
+                .oneshot(
+                    Request::builder()
+                        .method("HEAD")
+                        .uri(uri)
+                        .header("x-fixture-token", "fixture")
+                        .header(header::RANGE, "bytes=0-0")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+            assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+            assert!(
+                response
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .is_empty()
+            );
+            for (range, expected, content_range) in [
+                ("bytes=0-0", "f", "bytes 0-0/11"),
+                ("bytes=5-7", "sec", "bytes 5-7/11"),
+                ("bytes=10-10", "d", "bytes 10-10/11"),
+                ("bytes=8-", "ond", "bytes 8-10/11"),
+                ("bytes=-3", "ond", "bytes 8-10/11"),
+                ("bytes=9-999", "nd", "bytes 9-10/11"),
+            ] {
+                let mut providers = Providers::default();
+                providers.register(Fixture(Arc::new(Observations::default())));
+                let response = router(providers, None)
+                    .oneshot(
+                        Request::get(uri)
+                            .header("x-fixture-token", "fixture")
+                            .header(header::RANGE, range)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::PARTIAL_CONTENT,
+                    "{uri} {range}"
+                );
+                assert_eq!(response.headers()[header::CONTENT_RANGE], content_range);
+                assert_eq!(
+                    response.headers()[header::CONTENT_LENGTH],
+                    expected.len().to_string()
+                );
+                assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+                assert_eq!(response.headers()[header::ETAG], "\"fixture\"");
+                assert_eq!(
+                    response.into_body().collect().await.unwrap().to_bytes(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_unsatisfiable_unsupported_and_head_ranges_are_safe() {
+        for (path, method, range, validator, status) in [
+            (
+                "/ranges",
+                "GET",
+                "bytes=11-",
+                None,
+                StatusCode::RANGE_NOT_SATISFIABLE,
+            ),
+            (
+                "/ranges",
+                "GET",
+                "bytes=-0",
+                None,
+                StatusCode::RANGE_NOT_SATISFIABLE,
+            ),
+            ("/ranges", "GET", "bytes=5-3", None, StatusCode::OK),
+            ("/ranges", "GET", "bytes=0-1,5-6", None, StatusCode::OK),
+            ("/ranges", "GET", "garbage", None, StatusCode::OK),
+            (
+                "/ranges",
+                "GET",
+                "bytes=0-1",
+                Some("W/\"old\""),
+                StatusCode::OK,
+            ),
+            (
+                "/ranges",
+                "GET",
+                "bytes=0-1",
+                Some("Wed, 01 Jan 2020 00:00:00 GMT"),
+                StatusCode::OK,
+            ),
+            ("/known", "GET", "bytes=1-", None, StatusCode::OK),
+            ("/unknown", "GET", "bytes=-2", None, StatusCode::OK),
+            ("/ranges", "HEAD", "bytes=1-", None, StatusCode::OK),
+        ] {
+            let mut providers = Providers::default();
+            providers.register(Fixture(Arc::new(Observations::default())));
+            let mut req = Request::builder()
+                .method(method)
+                .uri(format!("/api/v1/stream?url=https://media.example{path}"))
+                .header("x-fixture-token", "fixture")
+                .header(header::RANGE, range);
+            if let Some(validator) = validator {
+                req = req.header(header::IF_RANGE, validator);
+            }
+            let response = router(providers, None)
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{path} {method} {range}");
+            if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */11");
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body, r#"{"error":"range_not_satisfiable"}"#);
+            } else {
+                assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+                if method == "HEAD" {
+                    assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+                    assert!(
+                        response
+                            .into_body()
+                            .collect()
+                            .await
+                            .unwrap()
+                            .to_bytes()
+                            .is_empty()
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn read_failure_stays_a_body_error_after_audio_has_started() {
         let (response, _) = request("GET", "/broken", true).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -270,10 +543,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn head_does_not_open_an_upstream_stream() {
+    async fn head_opens_but_does_not_poll_an_upstream_stream() {
         let (response, observations) = request("HEAD", "/known", true).await;
-        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(observations.opens.load(Ordering::Relaxed), 0);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+        assert_eq!(observations.opens.load(Ordering::Relaxed), 1);
+        assert_eq!(observations.polls.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

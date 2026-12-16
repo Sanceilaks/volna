@@ -18,7 +18,7 @@ use mime::Mime;
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use url::Url;
-use volna_core::AudioStream;
+use volna_core::{AudioRequest, AudioStream, ResolveError, ResolvedRange};
 
 use crate::YandexMusic;
 use crate::error::Failure;
@@ -75,12 +75,20 @@ impl YandexMusic {
         &self,
         authorization: HeaderValue,
         link: &TrackLink<'_>,
-    ) -> Result<AudioStream, Failure> {
-        let variant = self.fetch_variant(authorization, link.track_id()).await?;
-        let info_url = media_url(&self.base, &variant.download_info_url)?;
-        let file = self.fetch_file_ref(info_url).await?;
-        let file_url = direct_link(&self.base, &file)?;
-        self.open_file(file_url, variant.codec).await
+        request: AudioRequest,
+    ) -> Result<AudioStream, ResolveError> {
+        let variant = self
+            .fetch_variant(authorization, link.track_id())
+            .await
+            .map_err(Failure::into_resolve)?;
+        let info_url =
+            media_url(&self.base, &variant.download_info_url).map_err(Failure::into_resolve)?;
+        let file = self
+            .fetch_file_ref(info_url)
+            .await
+            .map_err(Failure::into_resolve)?;
+        let file_url = direct_link(&self.base, &file).map_err(Failure::into_resolve)?;
+        self.open_file(file_url, variant.codec, request).await
     }
 
     async fn fetch_variant(
@@ -129,19 +137,51 @@ impl YandexMusic {
         })
     }
 
-    async fn open_file(&self, url: Url, codec: Codec) -> Result<AudioStream, Failure> {
-        let response = self
+    async fn open_file(
+        &self,
+        url: Url,
+        codec: Codec,
+        request: AudioRequest,
+    ) -> Result<AudioStream, ResolveError> {
+        let mut upstream = self
             .media
             .get(url)
             .header(ACCEPT, HeaderValue::from_static("audio/*"))
+            .header(http::header::ACCEPT_ENCODING, "identity");
+        if let Some(range) = request.range {
+            upstream = upstream.header(http::header::RANGE, range.header_value());
+            if let Some(validator) = &request.if_range {
+                upstream = upstream.header(http::header::IF_RANGE, validator);
+            }
+        }
+        let response = upstream
             .send()
             .await
-            .map_err(redacted_transport_failure)?;
+            .map_err(|error| redacted_transport_failure(error).into_resolve())?;
         let status = response.status();
-        let response = ensure_success(response)?;
+        let range = validate_range_response(status, response.headers(), &request)?;
+        let response = ensure_success(response).map_err(Failure::into_resolve)?;
 
         let content_type = audio_mime(response.headers().get(CONTENT_TYPE), codec);
         let content_length = response.content_length();
+        let etag = response
+            .headers()
+            .get(http::header::ETAG)
+            .filter(|v| {
+                v.to_str().is_ok_and(strong_etag)
+                    && response
+                        .headers()
+                        .get_all(http::header::ETAG)
+                        .iter()
+                        .count()
+                        == 1
+            })
+            .cloned();
+        let accepts_ranges = range.is_some()
+            || response
+                .headers()
+                .get(http::header::ACCEPT_RANGES)
+                .is_some_and(|v| v == "bytes");
         let length_field = content_length
             .map(|bytes| bytes.to_string())
             .unwrap_or_else(|| "-".into());
@@ -155,8 +195,99 @@ impl YandexMusic {
         // The body stays on the socket until the caller polls. Dropping the
         // stream drops this response and stops the read.
         let chunks = response.bytes_stream().map(audio_chunk);
-        Ok(AudioStream::new(content_type, content_length, chunks))
+        Ok(
+            AudioStream::new(content_type, content_length, chunks).with_range_metadata(
+                range,
+                accepts_ranges,
+                etag,
+            ),
+        )
     }
+}
+
+fn strong_etag(value: &str) -> bool {
+    value.starts_with('"')
+        && value.ends_with('"')
+        && value.len() >= 2
+        && value.as_bytes()[1..value.len() - 1]
+            .iter()
+            .all(|b| *b == 0x21 || (0x23..=0x7e).contains(b) || *b >= 0x80)
+}
+
+/// Never infer a partial response from success alone, or from Accept-Ranges.
+fn validate_range_response(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+    request: &AudioRequest,
+) -> Result<Option<ResolvedRange>, ResolveError> {
+    use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG};
+    let bad = || ResolveError::Upstream("yandex_bad_range_response");
+    if headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .any(|v| v != "identity")
+    {
+        return Err(bad());
+    }
+    if status == http::StatusCode::RANGE_NOT_SATISFIABLE && request.range.is_some() {
+        let length = headers
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("bytes */"))
+            .and_then(|v| v.parse::<u64>().ok());
+        if length.is_some_and(|length| request.range.is_some_and(|r| r.resolve(length).is_some())) {
+            return Err(bad());
+        }
+        return Err(ResolveError::RangeNotSatisfiable(length));
+    }
+    if status == http::StatusCode::OK {
+        return if headers.contains_key(CONTENT_RANGE) {
+            Err(bad())
+        } else {
+            Ok(None)
+        };
+    }
+    if status != http::StatusCode::PARTIAL_CONTENT {
+        return if status.is_success() {
+            Err(bad())
+        } else {
+            Ok(None)
+        };
+    }
+    if headers.get_all(CONTENT_RANGE).iter().count() != 1
+        || headers.get_all(CONTENT_LENGTH).iter().count() != 1
+    {
+        return Err(bad());
+    }
+    let requested = request.range.ok_or_else(bad)?;
+    let raw = headers
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(bad)?;
+    let (_, total) = raw
+        .strip_prefix("bytes ")
+        .and_then(|v| v.split_once('/'))
+        .ok_or_else(bad)?;
+    let total = total.parse::<u64>().map_err(|_| bad())?;
+    let resolved = requested.resolve(total).ok_or_else(bad)?;
+    if raw != resolved.content_range() {
+        return Err(bad());
+    }
+    let length = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if length != Some(resolved.body_length()) {
+        return Err(bad());
+    }
+    if let Some(expected) = &request.if_range
+        && (!strong_etag(expected)
+            || headers.get_all(ETAG).iter().count() != 1
+            || headers.get(ETAG).and_then(|v| v.to_str().ok()) != Some(expected))
+    {
+        return Err(bad());
+    }
+    Ok(Some(resolved))
 }
 
 fn audio_chunk<T>(chunk: Result<T, reqwest::Error>) -> io::Result<T> {
@@ -545,6 +676,193 @@ mod tests {
     const FILE_PATH: &str =
         "/get-mp3/d4ae3fd75fc4bcbb82963961e665ae1d/1700000000/rmusic/test-track";
     const AUDIO: &[u8] = b"ID3-rest";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn range_upstream_is_validated_before_streaming() {
+        use http::header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG};
+        use volna_core::{AudioRequest, ByteRange};
+
+        for (requested, expected, bounds) in [
+            ("bytes=0-0", "I", "bytes 0-0/8"),
+            ("bytes=2-4", "3-r", "bytes 2-4/8"),
+            ("bytes=7-7", "t", "bytes 7-7/8"),
+            ("bytes=5-", "est", "bytes 5-7/8"),
+            ("bytes=-3", "est", "bytes 5-7/8"),
+        ] {
+            let request = AudioRequest {
+                range: ByteRange::parse(requested),
+                if_range: Some("\"recording-v1\"".into()),
+            };
+            let response = format!(
+                "HTTP/1.1 206 Partial Content\r\ncontent-type: audio/mpeg\r\ncontent-range: {bounds}\r\ncontent-length: {}\r\netag: \"recording-v1\"\r\nconnection: close\r\n\r\n{expected}",
+                expected.len()
+            );
+            let (audio, raw) = open_mock_file(response, request).await;
+            let audio = audio.expect("verified range");
+            assert_eq!(audio.representation_length(), Some(8));
+            assert_eq!(audio.content_length(), Some(expected.len() as u64));
+            assert!(audio.accepts_ranges());
+            assert_eq!(collect(audio).await.unwrap(), expected.as_bytes());
+            let raw = raw.to_ascii_lowercase();
+            assert!(raw.contains(&format!("range: {requested}\r\n")));
+            assert!(raw.contains("if-range: \"recording-v1\"\r\n"));
+            assert!(raw.contains("accept-encoding: identity\r\n"));
+            assert!(!raw.contains("authorization:"));
+        }
+        let request = AudioRequest {
+            range: ByteRange::parse("bytes=2-4"),
+            if_range: Some("\"recording-v1\"".into()),
+        };
+        for (status, content_range, length, encoding, etag) in [
+            (206, "bytes 1-3/8", "3", "identity", "\"recording-v1\""),
+            (206, "bytes 2-4/*", "3", "identity", "\"recording-v1\""),
+            (206, "bytes 2-4/8", "8", "identity", "\"recording-v1\""),
+            (206, "bytes 2-4/8", "3", "gzip", "\"recording-v1\""),
+            (206, "bytes 2-4/8", "3", "identity", "\"recording-v2\""),
+            (206, "bytes 2-4/8", "3", "identity", "W/\"recording-v1\""),
+            (200, "bytes 2-4/8", "3", "identity", "\"recording-v1\""),
+        ] {
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\n{CONTENT_RANGE}: {content_range}\r\n{CONTENT_LENGTH}: {length}\r\ncontent-encoding: {encoding}\r\n{ETAG}: {etag}\r\nconnection: close\r\n\r\n3-r"
+            );
+            let (result, _) = open_mock_file(response, request.clone()).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(ResolveError::Upstream("yandex_bad_range_response"))
+                ),
+                "{status} {content_range} {length} {encoding} {etag}"
+            );
+        }
+        // An ignored Range or changed If-Range is a full response, never a fake 206.
+        let response = "HTTP/1.1 200 OK\r\ncontent-length: 8\r\netag: \"recording-v2\"\r\nconnection: close\r\n\r\nID3-rest";
+        let (result, _) = open_mock_file(response.into(), request).await;
+        let audio = result.unwrap();
+        assert!(audio.range().is_none());
+        assert_eq!(audio.content_length(), Some(8));
+        assert_eq!(collect(audio).await.unwrap(), AUDIO);
+
+        let response = "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-range: bytes */8\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let (result, _) = open_mock_file(
+            response.into(),
+            AudioRequest {
+                range: ByteRange::parse("bytes=8-"),
+                if_range: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ResolveError::RangeNotSatisfiable(Some(8)))
+        ));
+
+        let response = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nID3-rest";
+        let (result, _) = open_mock_file(
+            response.into(),
+            AudioRequest {
+                range: ByteRange::parse("bytes=-3"),
+                if_range: None,
+            },
+        )
+        .await;
+        let audio = result.unwrap();
+        assert!(audio.range().is_none());
+        assert_eq!(audio.representation_length(), None);
+        assert_eq!(collect(audio).await.unwrap(), AUDIO);
+
+        let response = "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 2-6/8\r\ncontent-length: 5\r\nconnection: close\r\n\r\n3-r";
+        let (result, _) = open_mock_file(
+            response.into(),
+            AudioRequest {
+                range: ByteRange::parse("bytes=2-6"),
+                if_range: None,
+            },
+        )
+        .await;
+        assert!(
+            collect(result.unwrap()).await.is_err(),
+            "truncated partial body must fail during transfer"
+        );
+
+        let response = "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 2-4/8\r\ncontent-length: 3\r\nconnection: close\r\n\r\n3-r";
+        let (result, _) = open_mock_file(response.into(), AudioRequest::default()).await;
+        assert!(
+            matches!(
+                result,
+                Err(ResolveError::Upstream("yandex_bad_range_response"))
+            ),
+            "unsolicited partial response must not be a full stream"
+        );
+    }
+
+    async fn open_mock_file(
+        response: String,
+        request: volna_core::AudioRequest,
+    ) -> (Result<volna_core::AudioStream, ResolveError>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+        let provider = YandexMusic::with_base(origin.clone());
+        let result = provider.open_file(origin, Codec::Mp3, request).await;
+        (result, server.await.unwrap())
+    }
+
+    /// Opt-in, local-only release measurement; no service credentials required.
+    #[tokio::test]
+    #[ignore = "manual release timing measurement"]
+    async fn range_startup_measurement() {
+        use std::time::Instant;
+        use volna_core::{AudioRequest, ByteRange};
+        const SAMPLES: u32 = 200;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..SAMPLES * 2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let raw = read_request(&mut socket).await;
+                let response = if raw.to_ascii_lowercase().contains("\r\nrange:") {
+                    "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 2-4/8\r\ncontent-length: 3\r\nconnection: close\r\n\r\n3-r".to_owned()
+                } else {
+                    http_response(200, "audio/mpeg", "ID3-rest")
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let provider = YandexMusic::with_base(origin.clone());
+        let mut totals = [Duration::ZERO; 2];
+        for _ in 0..SAMPLES {
+            for (index, range) in [None, ByteRange::parse("bytes=2-4")]
+                .into_iter()
+                .enumerate()
+            {
+                let start = Instant::now();
+                let audio = provider
+                    .open_file(
+                        origin.clone(),
+                        Codec::Mp3,
+                        AudioRequest {
+                            range,
+                            if_range: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                totals[index] += start.elapsed();
+                drop(audio);
+            }
+        }
+        server.await.unwrap();
+        eprintln!(
+            "local warm-client startup: full={:?}, range={:?}, samples={SAMPLES} each; one media request each",
+            totals[0] / SAMPLES,
+            totals[1] / SAMPLES
+        );
+    }
 
     #[test]
     fn signs_the_file_url_the_way_the_catalog_expects() {

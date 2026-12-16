@@ -33,7 +33,7 @@ pub(crate) fn router(providers: Providers, metadata_cache: Option<MetadataCache>
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/v1/metadata", get(metadata))
         .route("/api/v1/search", get(search))
-        .route("/api/v1/stream", get(stream::audio).head(stream::head))
+        .route("/api/v1/stream", get(stream::audio))
         .route("/version", get(|| async { env!("CARGO_PKG_VERSION") }))
         .route("/v4/loadtracks", get(lavalink::load_tracks))
         .route("/v4/decodetrack", get(lavalink::decode_track))
@@ -42,8 +42,8 @@ pub(crate) fn router(providers: Providers, metadata_cache: Option<MetadataCache>
             axum::routing::post(lavalink::decode_tracks),
         )
         .route("/v4/websocket", get(not_implemented))
-        .route("/", get(ydls::download).head(stream::head))
-        .route("/{*path}", get(ydls::download).head(stream::head))
+        .route("/", get(ydls::download))
+        .route("/{*path}", get(ydls::download))
         .with_state(state)
         .layer(middleware::from_fn(crate::http_log::log_request))
 }
@@ -133,6 +133,17 @@ async fn metadata(
 }
 
 pub(crate) fn resolve_failure(error: ResolveError) -> Response {
+    if let ResolveError::RangeNotSatisfiable(length) = error {
+        let mut response = failure(StatusCode::RANGE_NOT_SATISFIABLE, error.code());
+        if let Some(length) = length {
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_RANGE,
+                axum::http::HeaderValue::from_str(&format!("bytes */{length}"))
+                    .expect("numeric length"),
+            );
+        }
+        return response;
+    }
     let status = match &error {
         ResolveError::InvalidUrl
         | ResolveError::UnsupportedSource
@@ -143,6 +154,7 @@ pub(crate) fn resolve_failure(error: ResolveError) -> Response {
         }
         ResolveError::NotFound(_) => StatusCode::NOT_FOUND,
         ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
+        ResolveError::RangeNotSatisfiable(_) => StatusCode::RANGE_NOT_SATISFIABLE,
         ResolveError::NotImplemented | ResolveError::AudioFormatUnavailable => {
             StatusCode::NOT_IMPLEMENTED
         }

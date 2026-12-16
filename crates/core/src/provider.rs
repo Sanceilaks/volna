@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::{
     Album, Metadata, ResolveError, SearchQuery, SearchTrack,
-    stream::{AudioFormat, AudioStream, OpenAudioFuture},
+    stream::{AudioFormat, AudioRequest, AudioStream, OpenAudioFuture},
 };
 
 /// A provider operation that Axum can await on a multithreaded runtime.
@@ -66,6 +66,20 @@ pub type AlbumFuture<'a> =
 /// }
 /// ```
 pub trait Provider: Send + Sync {
+    /// Open with optional byte boundaries. Unsupported adapters ignore ranges
+    /// and return a full representation; they must never discard a prefix.
+    /// Adapters must verify status, identity, total and boundaries before
+    /// attaching partial metadata. A changed If-Range validator requires a full body.
+    fn open_audio_request<'a>(
+        &'a self,
+        url: &'a Url,
+        credential: Option<&'a http::HeaderValue>,
+        format: AudioFormat,
+        _request: AudioRequest,
+    ) -> OpenAudioFuture<'a> {
+        self.open_audio_as(url, credential, format)
+    }
+
     /// Stable source name used for explicit search selection; empty means URL-only.
     fn source(&self) -> &'static str {
         ""
@@ -181,6 +195,25 @@ pub struct Providers {
 }
 
 impl Providers {
+    /// Route request-scoped range options only to the selected adapter.
+    pub async fn open_audio_request(
+        &self,
+        input: &str,
+        headers: &HeaderMap,
+        format: AudioFormat,
+        request: AudioRequest,
+    ) -> Result<AudioStream, ResolveError> {
+        let (provider, url) = self.select(input)?;
+        provider
+            .open_audio_request(
+                &url,
+                provider_credential(provider, headers),
+                format,
+                request,
+            )
+            .await
+    }
+
     /// Search exactly one named adapter; credentials never reach other adapters.
     pub async fn search(
         &self,

@@ -65,6 +65,14 @@ Implement `Provider::open_audio` to serve audio:
 - Respect backpressure, and stop reading when the client disconnects.
 - Report startup failures as `ResolveError`, and failures during transfer as errors in the byte stream.
 
+`Provider::open_audio_request` adds request-scoped single byte ranges and strong
+If-Range validators. Its default ignores ranges and opens a full representation;
+override it only when the adapter can verify upstream status, exact boundaries,
+total length, body length and identity. Attach range metadata only after those
+checks. Never implement seeking by consuming/discarding the prefix. Keep
+representation length separate from returned body length, and document adapter
+capabilities in `docs/api.md`. Byte ranges do not imply decoder time seeking.
+
 Measure performance changes with a release build.
 
 ## Security rules
