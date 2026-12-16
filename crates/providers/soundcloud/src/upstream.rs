@@ -32,9 +32,13 @@ pub(super) const PAGE_LIMIT: usize = 1024 * 1024;
 pub(super) const SCRIPT_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const PLAYLIST_LIMIT: usize = 1024 * 1024;
 
-pub(super) fn build_api(base: &Url) -> reqwest::Result<reqwest::Client> {
+pub(super) fn build_api(
+    base: &Url,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<reqwest::Client> {
     let allowed = base.clone();
-    reqwest::Client::builder()
+    route
+        .apply(reqwest::Client::builder())
         .user_agent(USER_AGENT)
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(REQUEST_TIMEOUT)
@@ -56,9 +60,13 @@ pub(super) fn build_api(base: &Url) -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-pub(super) fn build_web(base: &Url) -> reqwest::Result<reqwest::Client> {
+pub(super) fn build_web(
+    base: &Url,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<reqwest::Client> {
     let allowed = base.clone();
-    reqwest::Client::builder()
+    route
+        .apply(reqwest::Client::builder())
         .user_agent(USER_AGENT)
         .timeout(WEB_TIMEOUT)
         .connect_timeout(REQUEST_TIMEOUT)
@@ -78,9 +86,13 @@ pub(super) fn build_web(base: &Url) -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-pub(super) fn build_media(api_base: &Url) -> reqwest::Result<reqwest::Client> {
+pub(super) fn build_media(
+    api_base: &Url,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<reqwest::Client> {
     let allowed = api_base.clone();
-    reqwest::Client::builder()
+    route
+        .apply(reqwest::Client::builder())
         .user_agent(USER_AGENT)
         .connect_timeout(REQUEST_TIMEOUT)
         .read_timeout(AUDIO_READ_TIMEOUT)
@@ -245,24 +257,18 @@ fn log_api_status(path: &str, status: reqwest::StatusCode) {
 }
 
 pub(super) fn api_transport(err: reqwest::Error) -> Failure {
-    if err.is_redirect() {
-        log::warn!("soundcloud.api.failed reason=redirect");
-    } else if err.is_timeout() {
-        log::warn!("soundcloud.api.failed reason=timeout");
-    } else {
-        log::warn!("soundcloud.api.failed reason=transport");
-    }
+    log::warn!(
+        "soundcloud.api.failed reason={}",
+        volna_core::transport_failure_reason(&err)
+    );
     Failure::Unavailable
 }
 
 pub(super) fn client_id_transport(err: reqwest::Error) -> Failure {
-    if err.is_redirect() {
-        log::warn!("soundcloud.client_id.failed reason=redirect");
-    } else if err.is_timeout() {
-        log::warn!("soundcloud.client_id.failed reason=timeout");
-    } else {
-        log::warn!("soundcloud.client_id.failed reason=transport");
-    }
+    log::warn!(
+        "soundcloud.client_id.failed reason={}",
+        volna_core::transport_failure_reason(&err)
+    );
     Failure::Unavailable
 }
 
@@ -270,13 +276,10 @@ pub(super) fn client_id_transport(err: reqwest::Error) -> Failure {
 ///
 /// The error text from the HTTP client includes that URL, so it is not logged.
 pub(super) fn media_transport(err: reqwest::Error) -> Failure {
-    if err.is_redirect() {
-        log::warn!("soundcloud.audio.failed reason=redirect");
-    } else if err.is_timeout() {
-        log::warn!("soundcloud.audio.failed reason=timeout");
-    } else {
-        log::warn!("soundcloud.audio.failed reason=transport");
-    }
+    log::warn!(
+        "soundcloud.audio.failed reason={}",
+        volna_core::transport_failure_reason(&err)
+    );
     Failure::Unavailable
 }
 

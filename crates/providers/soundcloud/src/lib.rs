@@ -51,27 +51,40 @@ pub struct SoundCloud {
 impl SoundCloud {
     /// Builds an adapter for the public SoundCloud API and website.
     pub fn new() -> Self {
+        Self::with_transport(&volna_core::OutboundRoute::default())
+            .expect("SoundCloud HTTP clients build")
+    }
+
+    /// Builds pooled clients using the selected outbound route.
+    pub fn with_transport(route: &volna_core::OutboundRoute) -> reqwest::Result<Self> {
         let api_base =
             Url::parse("https://api-v2.soundcloud.com").expect("SoundCloud API origin is valid");
         let web_base = Url::parse("https://soundcloud.com").expect("SoundCloud website is valid");
-        Self::with_origins(api_base, web_base)
+        Self::with_origins_and_transport(api_base, web_base, route)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_origins(api_base: Url, web_base: Url) -> Self {
-        let api = build_api(&api_base)
-            .expect("SoundCloud API client builds with the compiled TLS backend");
-        let web = build_web(&web_base)
-            .expect("SoundCloud web client builds with the compiled TLS backend");
-        let media = build_media(&api_base)
-            .expect("SoundCloud media client builds with the compiled TLS backend");
-        Self {
+        Self::with_origins_and_transport(api_base, web_base, &volna_core::OutboundRoute::default())
+            .expect("SoundCloud HTTP clients build")
+    }
+
+    fn with_origins_and_transport(
+        api_base: Url,
+        web_base: Url,
+        route: &volna_core::OutboundRoute,
+    ) -> reqwest::Result<Self> {
+        let api = build_api(&api_base, route)?;
+        let web = build_web(&web_base, route)?;
+        let media = build_media(&api_base, route)?;
+        Ok(Self {
             api,
             web,
             media,
             api_base,
             web_base,
             cached_id: Mutex::new(None),
-        }
+        })
     }
 
     async fn resolve(&self, url: &Url) -> Result<Resolved, Failure> {
@@ -231,6 +244,46 @@ mod tests {
     const CLIENT_ID: &str = "0123456789abcdef0123456789abcdef";
     const HTML: &str = r#"<html><script src="https://evil.example/no.js"></script><script src="/assets/app.js"></script></html>"#;
     const SCRIPT: &str = r#"client_id:"0123456789abcdef0123456789abcdef""#;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proxy_routes_web_script_catalog_and_audio_without_direct_fallback() {
+        let upstream = Url::parse("http://127.0.0.1:1").unwrap();
+        let fixture_origin = upstream.clone();
+        let (proxy, hits) = serve(move |_, path, _| match path {
+            "/" => Reply::body(200, "text/html", HTML),
+            "/assets/app.js" => Reply::body(200, "text/javascript", SCRIPT),
+            "/resolve" => Reply::body(200, "application/json", stream_track(&fixture_origin)),
+            "/media/full" => Reply::body(
+                200,
+                "application/json",
+                format!(r#"{{"url":"{}"}}"#, endpoint(&fixture_origin, "/file.mp3")),
+            ),
+            "/file.mp3" => Reply::body(200, "audio/mpeg", b"fixture audio"),
+            other => panic!("unexpected proxy request {other}"),
+        })
+        .await;
+        let route = format!("http://user:secret@{}", proxy.authority())
+            .parse()
+            .unwrap();
+        let provider =
+            SoundCloud::with_origins_and_transport(upstream.clone(), upstream, &route).unwrap();
+        let link = Url::parse("https://soundcloud.com/artist/track").unwrap();
+        let audio = timeout(Duration::from_secs(3), provider.open_audio(&link, None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(collect(audio).await, b"fixture audio");
+        let hits = hits.lock().unwrap();
+        assert_eq!(hits.len(), 5);
+        for hit in hits.iter() {
+            assert!(hit.request.starts_with("GET http://127.0.0.1:1/"));
+            assert!(
+                hit.request
+                    .to_ascii_lowercase()
+                    .contains("proxy-authorization: basic ")
+            );
+        }
+    }
 
     #[test]
     fn recognizes_soundcloud_hosts() {

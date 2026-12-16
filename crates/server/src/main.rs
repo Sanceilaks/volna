@@ -7,6 +7,8 @@
 mod cache;
 mod http_log;
 mod lavalink;
+mod logging;
+mod outbound;
 mod routes;
 mod stream;
 mod ydls;
@@ -22,26 +24,32 @@ use volna_youtube::YouTube;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .try_init()?;
+    logging::init()?;
 
     let bind = env::var("VOLNA_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let outbound = outbound::Outbound::from_env()?;
+    let mut providers = Providers::default();
+    // Never include reqwest builder errors: they may contain proxy addresses.
+    let client_error = |_| std::io::Error::other("outbound HTTP client initialization failed");
+    providers.register(SoundCloud::with_transport(outbound.soundcloud()).map_err(client_error)?);
+    providers.register(YandexMusic::with_transport(outbound.yandex_music()).map_err(client_error)?);
+    let youtube = YouTube::with_transport(outbound.youtube()).map_err(client_error)?;
+    providers.register(youtube.clone());
+    providers.register(
+        Spotify::with_transport(outbound.spotify(), move |track, artist, format| {
+            let youtube = youtube.clone();
+            Box::pin(async move {
+                youtube
+                    .open_music(&track.title, artist.as_deref(), format)
+                    .await
+            })
+        })
+        .map_err(client_error)?,
+    );
+
     let metadata_cache = cache::open_metadata_cache().await?;
     let listener = TcpListener::bind(&bind).await?;
     log::info!("Volna listening on {}", listener.local_addr()?);
-    let mut providers = Providers::default();
-    providers.register(SoundCloud::new());
-    providers.register(YandexMusic::new());
-    let youtube = YouTube::new();
-    providers.register(youtube.clone());
-    providers.register(Spotify::new(move |track, artist, format| {
-        let youtube = youtube.clone();
-        Box::pin(async move {
-            youtube
-                .open_music(&track.title, artist.as_deref(), format)
-                .await
-        })
-    }));
 
     axum::serve(listener, routes::router(providers, metadata_cache))
         .with_graceful_shutdown(shutdown())
