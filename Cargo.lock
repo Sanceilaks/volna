@@ -2105,6 +2105,8 @@ dependencies = [
 name = "volna-spotify"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "futures-util",
  "http",
  "log",
  "regex",

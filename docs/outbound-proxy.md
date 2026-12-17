@@ -11,7 +11,7 @@ from ordinary API requests. Changing routes requires restarting the server.
 | `VOLNA_OUTBOUND_PROXY` | `direct` | Default for all providers |
 | `VOLNA_SOUNDCLOUD_PROXY` | Inherit default | SoundCloud |
 | `VOLNA_YANDEX_MUSIC_PROXY` | Inherit default | Yandex Music |
-| `VOLNA_YOUTUBE_PROXY` | Inherit default | YouTube, including Spotify audio |
+| `VOLNA_YOUTUBE_PROXY` | Inherit default | YouTube, including Spotify audio fallback |
 | `VOLNA_SPOTIFY_PROXY` | Inherit default | Spotify catalog only |
 
 Every variable accepts `direct`, `http://host:port` or `https://host:port`.
@@ -42,9 +42,11 @@ connection. Redis connections are not HTTP provider traffic and are unaffected.
 | YouTube | Watch/search/browse/player documents, player/challenge scripts, supported short links, Google Video media |
 | Spotify | Public embed catalog documents only |
 
-Spotify's injected audio lookup uses the separately configured YouTube adapter,
-including its search, player/challenge requests and media. A Spotify override
-does not override YouTube. Existing unsupported URL forms remain unsupported.
+Spotify playback tries the separately configured SoundCloud adapter first, then
+falls back to the separately configured YouTube adapter. Discovery and media
+requests use the selected audio provider's route. A Spotify override affects
+only catalog requests, not SoundCloud or YouTube. Existing unsupported URL
+forms remain unsupported.
 No new transcoding, source recognition or upstream bypass is implied.
 
 Timeouts, byte limits, compression choices and each provider's origin/redirect

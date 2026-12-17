@@ -12,11 +12,14 @@ regex = "1"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
 url.workspace = true
 volna-core.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "time"] }
+bytes.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["test-util", "io-util", "time"] }
 
 [lints]
 workspace = true

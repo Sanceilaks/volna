@@ -36,14 +36,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let youtube = YouTube::with_transport(outbound.youtube()).map_err(client_error)?;
     providers.register(youtube.clone());
     providers.register(
-        Spotify::with_transport(outbound.spotify(), move |track, artist, format| {
-            let youtube = youtube.clone();
-            Box::pin(async move {
-                youtube
-                    .open_music(&track.title, artist.as_deref(), format)
-                    .await
-            })
-        })
+        Spotify::with_playback_and_transport(
+            outbound.spotify(),
+            providers.clone(),
+            move |track, artist, format| {
+                let youtube = youtube.clone();
+                Box::pin(async move {
+                    youtube
+                        .open_music(&track.title, artist.as_deref(), format)
+                        .await
+                })
+            },
+        )
         .map_err(client_error)?,
     );
 
