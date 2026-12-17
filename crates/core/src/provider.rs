@@ -189,9 +189,10 @@ pub trait Provider: Send + Sync {
 ///
 /// Register adapters at startup. When several adapters accept the same URL,
 /// the first registered adapter owns the request, including any error it emits.
-#[derive(Default)]
+/// Cloning takes a registration snapshot and shares adapter instances/HTTP clients.
+#[derive(Clone, Default)]
 pub struct Providers {
-    adapters: Vec<Box<dyn Provider>>,
+    adapters: Vec<std::sync::Arc<dyn Provider>>,
 }
 
 impl Providers {
@@ -265,7 +266,7 @@ impl Providers {
 
     /// Adds an adapter after those already registered.
     pub fn register(&mut self, provider: impl Provider + 'static) {
-        self.adapters.push(Box::new(provider));
+        self.adapters.push(std::sync::Arc::new(provider));
     }
 
     /// Parses the input, selects the matching adapter and resolves metadata.

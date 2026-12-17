@@ -167,11 +167,11 @@ Configuration uses the same environment variables as other installations.
 | Yandex Music | Tracks | Yours | Yandex Music |
 | SoundCloud | Tracks | None | SoundCloud |
 | YouTube | Public videos, including `music.youtube.com` and `youtu.be` | None | YouTube, audio only |
-| Spotify | Public tracks | None | **YouTube**, found by title and artist |
+| Spotify | Public tracks | None | **SoundCloud** first, then **YouTube** fallback |
 
 Worth knowing:
 
-- **Spotify audio is a best match, not the original.** Metadata comes from Spotify, but the sound comes from the first YouTube result that plays, so you might get a different version of the song.
+- **Spotify audio is a match, not the original.** Metadata and identity stay Spotify's. Volna first tries SoundCloud results with matching title/version, artist credits and close duration, then falls back to the existing YouTube lookup. Neither source guarantees the exact recording. This also applies to tracks from Spotify playlists and albums.
 - **YouTube can say no.** It may block playback based on the video, region, or your server's IP. Live streams and sign-in-only videos aren't supported.
 
 Every source is a separate crate behind one `Provider` trait, so [adding a new one](CONTRIBUTING.md#add-a-provider) won't have you rewriting the server.
