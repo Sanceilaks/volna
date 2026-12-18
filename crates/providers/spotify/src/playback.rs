@@ -325,6 +325,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transport_constructor_preserves_soundcloud_priority_and_youtube_fallback() {
+        for (scenario, expected) in [
+            (Scenario::Match, b"soundcloud".as_slice()),
+            (Scenario::Empty, b"youtube".as_slice()),
+        ] {
+            let (playback, calls) = playback(scenario, None);
+            let route = "http://127.0.0.1:1".parse().unwrap();
+            let spotify = crate::Spotify::with_playback_and_transport(
+                &route,
+                playback.providers,
+                playback.youtube,
+            )
+            .unwrap();
+            let mut audio =
+                (spotify.open_match)(metadata("spotify"), Some("Harbor".into()), AudioFormat::Mp3)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                audio.next().await.unwrap().unwrap(),
+                expected,
+                "{scenario:?}"
+            );
+            let expected_calls = match scenario {
+                Scenario::Match => vec!["soundcloud.search", "soundcloud.open"],
+                _ => vec!["soundcloud.search", "youtube"],
+            };
+            assert_eq!(*calls.lock().unwrap(), expected_calls, "{scenario:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn soundcloud_has_priority_and_short_circuits_youtube() {
         let (playback, calls) = playback(Scenario::Match, None);
         let mut audio = open(&playback).await.unwrap();

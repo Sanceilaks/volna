@@ -6,6 +6,9 @@
 mod log_url;
 mod provider;
 mod stream;
+mod transport;
+
+pub use transport::{OutboundRoute, TransportConfigError, transport_failure_reason};
 
 pub use log_url::loggable_url;
 pub use provider::{

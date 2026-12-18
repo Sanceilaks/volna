@@ -13,6 +13,7 @@ use url::Url;
 
 pub(crate) struct Hit {
     pub(crate) path: String,
+    pub(crate) request: String,
 }
 
 pub(crate) struct Reply {
@@ -102,11 +103,18 @@ where
         buf.extend_from_slice(&tmp[..read]);
     };
     let request_target = head.split_whitespace().nth(1).unwrap_or("/");
+    // Proxy requests use absolute-form; ordinary fixtures use origin-form.
+    let absolute = Url::parse(request_target).ok();
+    let normalized = absolute
+        .as_ref()
+        .map(|url| &url[url::Position::BeforePath..]);
+    let request_target = normalized.unwrap_or(request_target);
     let (path, query) = request_target
         .split_once('?')
         .unwrap_or((request_target, ""));
     hits.lock().expect("hits").push(Hit {
         path: path.to_owned(),
+        request: head.clone(),
     });
     let mut reply = handler(origin, path, query);
     if let Some(ready) = reply.ready.take() {

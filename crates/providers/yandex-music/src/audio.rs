@@ -42,9 +42,13 @@ const XML_LIMIT: usize = 64 * 1024;
 /// only ends a transfer that has stopped producing bytes.
 const AUDIO_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn build_media_client(base: &Url) -> reqwest::Result<reqwest::Client> {
+pub(super) fn build_media_client(
+    base: &Url,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<reqwest::Client> {
     let allowed = base.clone();
-    reqwest::Client::builder()
+    route
+        .apply(reqwest::Client::builder())
         .user_agent(UPSTREAM_USER_AGENT)
         .connect_timeout(REQUEST_TIMEOUT)
         .read_timeout(AUDIO_READ_TIMEOUT)
@@ -901,6 +905,43 @@ mod tests {
         err
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proxy_routes_catalog_description_and_media_and_isolates_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let route = format!("http://user:secret@{address}").parse().unwrap();
+        let (release, released) = oneshot::channel();
+        let server =
+            tokio::spawn(
+                async move { serve_track(&listener, "http://127.0.0.1:1", released).await },
+            );
+        let provider =
+            YandexMusic::with_base_and_transport(Url::parse("http://127.0.0.1:1").unwrap(), &route)
+                .unwrap();
+        let link = Url::parse("https://music.yandex.ru/track/20").unwrap();
+        let token = HeaderValue::from_static("origin-token");
+        let audio = timeout(
+            Duration::from_secs(3),
+            provider.open_audio(&link, Some(&token)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        release.send(()).unwrap();
+        assert_eq!(collect(audio).await.unwrap(), AUDIO);
+        let requests = timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, request) in requests.iter().enumerate() {
+            assert!(request.starts_with("GET http://127.0.0.1:1/"));
+            let request = request.to_ascii_lowercase();
+            assert!(request.contains("proxy-authorization: basic "));
+            assert_eq!(request.contains("origin-token"), index == 0);
+        }
+    }
+
     async fn serve_track(
         listener: &TcpListener,
         origin: &str,
@@ -912,7 +953,10 @@ mod tests {
             let (mut socket, _) = listener.accept().await.expect("accept");
             let _ = socket.set_nodelay(true);
             let raw = read_request(&mut socket).await;
-            let target = request_target(&raw).to_owned();
+            let target = request_target(&raw);
+            let target = Url::parse(target)
+                .map(|url| url.path().to_owned())
+                .unwrap_or_else(|_| target.to_owned());
             requests.push(raw);
             if target.starts_with("/get-mp3/") {
                 let head = format!(

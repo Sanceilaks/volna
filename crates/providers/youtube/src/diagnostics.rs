@@ -72,19 +72,7 @@ impl fmt::Display for Request<'_> {
 }
 
 pub(super) fn transport_reason(error: &reqwest::Error) -> &'static str {
-    if error.is_timeout() {
-        "timeout"
-    } else if error.is_redirect() {
-        "redirect"
-    } else if error.is_connect() {
-        "connect"
-    } else if error.is_body() {
-        "body"
-    } else if error.is_decode() {
-        "decode"
-    } else {
-        "transport"
-    }
+    volna_core::transport_failure_reason(error)
 }
 
 pub(super) fn check_status(status: StatusCode) -> Result<(), ResolveError> {

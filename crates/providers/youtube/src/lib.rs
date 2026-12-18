@@ -44,11 +44,17 @@ pub struct YouTube {
 impl YouTube {
     /// Build pooled clients for YouTube documents and Google Video audio.
     pub fn new() -> Self {
-        Self {
-            http: build_client(allowed_document, Some(REQUEST_TIMEOUT)),
-            media: build_client(allowed_media, None),
+        Self::with_transport(&volna_core::OutboundRoute::default())
+            .expect("YouTube HTTP clients build")
+    }
+
+    /// Builds pooled document, challenge and media clients with one route.
+    pub fn with_transport(route: &volna_core::OutboundRoute) -> reqwest::Result<Self> {
+        Ok(Self {
+            http: build_client(allowed_document, Some(REQUEST_TIMEOUT), route)?,
+            media: build_client(allowed_media, None, route)?,
             solver: Solver::new(),
-        }
+        })
     }
 
     async fn watch(&self, request: Request<'_>) -> Result<WatchContext, ResolveError> {
@@ -449,8 +455,13 @@ impl Provider for YouTube {
     }
 }
 
-fn build_client(allowed: fn(&Url) -> bool, timeout: Option<Duration>) -> Client {
-    let builder = Client::builder()
+fn build_client(
+    allowed: fn(&Url) -> bool,
+    timeout: Option<Duration>,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<Client> {
+    let builder = route
+        .apply(Client::builder())
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(5))
         .read_timeout(REQUEST_TIMEOUT)
@@ -465,7 +476,7 @@ fn build_client(allowed: fn(&Url) -> bool, timeout: Option<Duration>) -> Client 
         Some(timeout) => builder.timeout(timeout),
         None => builder,
     };
-    builder.build().expect("YouTube HTTP client builds")
+    builder.build()
 }
 
 fn secure_url(url: &Url) -> bool {
@@ -674,6 +685,60 @@ fn replace_throttle(url: &mut Url, solved: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn selected_proxy_routes_documents_short_links_challenges_and_media() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = format!("http://user:secret@{}", proxy.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            for host in [
+                "www.youtube.com",
+                "youtu.be",
+                "www.youtube.com",
+                "r1.googlevideo.com",
+            ] {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.starts_with(&format!("connect {host}:443 http/1.1")));
+                assert!(request.contains("proxy-authorization: basic "));
+                socket
+                    .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let provider = super::YouTube::with_transport(&route).unwrap();
+        for (http, url) in [
+            (&provider.http, "https://www.youtube.com/watch?v=fixture"),
+            (&provider.http, "https://youtu.be/fixture"),
+            (
+                &provider.http,
+                "https://www.youtube.com/s/player/fixture/base.js",
+            ),
+            (&provider.media, "https://r1.googlevideo.com/videoplayback"),
+        ] {
+            let error = timeout(std::time::Duration::from_secs(3), http.get(url).send())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(volna_core::transport_failure_reason(&error), "proxy_auth");
+        }
+        timeout(std::time::Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     use super::*;
     use volna_core::Providers;
 
