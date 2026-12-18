@@ -205,7 +205,7 @@ async fn all_operations_require_valid_request_credentials_before_io() {
     let spotify = Spotify::new(|_, _, _| panic!("invalid credentials must not open audio"));
     let query = SearchQuery::new("music", 2).unwrap();
     let opaque = HeaderValue::from_bytes(b"opaque-\xff").unwrap();
-    let whitespace = HeaderValue::from_static("  ");
+    let whitespace = HeaderValue::from_static("Bearer ");
     let malformed = HeaderValue::from_static("fixture-token");
     for (header, expected) in [
         (None, "spotify_token_required"),
@@ -342,7 +342,7 @@ async fn reused_adapter_uses_each_requests_token() {
     spotify
         .metadata(
             &url("track"),
-            Some(&HeaderValue::from_static("another-token")),
+            Some(&HeaderValue::from_static("Bearer another-token")),
         )
         .await
         .unwrap();

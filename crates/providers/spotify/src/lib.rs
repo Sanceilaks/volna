@@ -248,7 +248,10 @@ mod tests {
         assert!(
             timeout(
                 Duration::from_secs(3),
-                provider.metadata(&url, Some(&HeaderValue::from_static("fixture-token")))
+                provider.metadata(
+                    &url,
+                    Some(&HeaderValue::from_static("Bearer fixture-token")),
+                )
             )
             .await
             .unwrap()
