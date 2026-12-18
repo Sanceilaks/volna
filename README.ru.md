@@ -73,19 +73,19 @@ yt-dlp отличная консольная утилита. Просто это
 Передай ссылку на плейлист в `/api/v1/metadata`, чтобы получить упорядоченный
 массив треков из любого из четырёх источников. Стриминг работает
 только с одиночными треками. Поддерживаемые ссылки и ограничения источников,
-включая публичный каталог Spotify Embed, описаны в
+включая пагинацию Spotify Web API, описаны в
 [справочнике API](docs/api.md#playlist-metadata).
 
 ### 🔎 Поиск и альбомы
-Поиск по YouTube, SoundCloud или Яндекс Музыке:
+Поиск по YouTube, SoundCloud, Яндекс Музыке или Spotify:
 `/api/v1/search?source=youtube&query=music&limit=10`. Каждый результат содержит
 ссылку для воспроизведения; аудио не скачивается. Запрос — до 512 байт UTF-8,
 результатов — от 1 до 50 (по умолчанию 10), только с первой страницы поиска.
 Ссылки на альбомы возвращают упорядоченные массивы через `/api/v1/metadata`.
 Lavalink поддерживает `ytsearch:`, `scsearch:` и коллекции альбомов.
-Яндексу нужен токен в каждом запросе. Для поиска Spotify серверу нужны
-`VOLNA_SPOTIFY_CLIENT_ID` и `VOLNA_SPOTIFY_CLIENT_SECRET`; пользователям Spotify входить не нужно.
-Для альбомов требуется подтверждённо полный публичный каталог Embed.
+Яндексу и Spotify нужен токен в каждом запросе: `X-Yandex-Music-Token` и
+`X-Spotify-Token` соответственно. Треки, поиск, плейлисты и альбомы Spotify
+используют один Web API.
 Альбомы YouTube Music загружаются по публичным ссылкам на плейлисты
 `OLAK5uy_...`, а не `/browse/...`.
 Поддерживаемые ссылки, ограничения пагинации, ошибки и примеры — в
@@ -146,7 +146,8 @@ curl -o track.m4a 'http://127.0.0.1:8080/m4a/https://www.youtube.com/watch?v=aqz
 Со ссылками на треки Spotify тоже:
 
 ```sh
-curl -o track 'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
+curl -H 'X-Spotify-Token: …' -o track \
+  'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
 ```
 
 Для ссылок на Яндекс Музыку нужен твой токен в заголовке `X-Yandex-Music-Token`.
@@ -171,7 +172,7 @@ nix build .          # бинарник в result/bin/volna
 | Яндекс Музыка | Треки | Твой | Яндекс Музыка |
 | SoundCloud | Треки | Не нужен | SoundCloud |
 | YouTube | Публичные видео, включая `music.youtube.com` и `youtu.be` | Не нужен | YouTube, только звук |
-| Spotify | Публичные треки | Не нужен | Сначала **SoundCloud**, затем **YouTube**, если не удалось |
+| Spotify | Треки из Web API | `X-Spotify-Token` | Сначала **SoundCloud**, затем **YouTube**, если не удалось |
 
 Что стоит знать:
 
@@ -223,7 +224,6 @@ Volna не идеальна, и мы не будем делать вид, что
 | `VOLNA_YANDEX_MUSIC_PROXY` | общий маршрут | Переопределение Яндекс Музыки |
 | `VOLNA_YOUTUBE_PROXY` | общий маршрут | Переопределение YouTube, включая аудио Spotify |
 | `VOLNA_SPOTIFY_PROXY` | общий маршрут | Переопределение каталога и поиска Spotify, но не аудио |
-| `VOLNA_SPOTIFY_CLIENT_ID` / `VOLNA_SPOTIFY_CLIENT_SECRET` | не заданы | Учётные данные приложения Spotify для поиска; нужны оба значения |
 | `RUST_LOG` | `info` | Фильтр логов. В Docker: `-e 'RUST_LOG=warn'` |
 
 Redis не обязателен и кеширует только метаданные. Токены не сохраняются.

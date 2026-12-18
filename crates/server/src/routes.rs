@@ -291,6 +291,24 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    #[tokio::test]
+    async fn spotify_credentials_never_reach_another_search_adapter() {
+        let mut providers = Providers::default();
+        providers.register(DiscoveryFixture);
+        let response = router(providers, None)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/search?source=youtube&query=music")
+                    .header("X-Spotify-Token", "spotify-secret")
+                    .header("X-Yandex-Music-Token", "yandex-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_search_validation_order_urls_and_credential_isolation() {
         let (status, tracks) = discovery_response(
@@ -331,8 +349,8 @@ mod tests {
             ),
             (
                 "source=spotify&query=music",
-                StatusCode::BAD_GATEWAY,
-                "spotify_search_not_configured",
+                StatusCode::UNAUTHORIZED,
+                "spotify_token_required",
             ),
             (
                 "source=youtube&query=error",

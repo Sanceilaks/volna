@@ -1,6 +1,6 @@
 # API reference
 
-SoundCloud, YouTube, and Spotify need no caller credentials. Yandex Music needs the listener's token on every request. Volna forwards that token only to `api.music.yandex.net`, and only for the request that carried it. The host that sends the audio never sees it.
+SoundCloud and YouTube need no caller credentials. Yandex Music and Spotify require a token on every request: `X-Yandex-Music-Token` and `X-Spotify-Token`, respectively. Volna forwards each token only to its selected adapter's API (`api.music.yandex.net` or `api.spotify.com`) for the current request. Audio matching providers and media hosts never receive the Spotify token.
 
 ## Outbound transport
 
@@ -56,7 +56,7 @@ curl -fsS --get http://127.0.0.1:8080/api/v1/metadata \
 | --- | --- |
 | YouTube | `/playlist?list=<id>` and watch or `youtu.be` links with `list=<id>` |
 | SoundCloud | `/<user>/sets/<name>`, API `/playlists/<id>`, and player embeds of these links |
-| Spotify | `/playlist/<id>`, including localized and embed links |
+| Spotify | `/playlist/<id>`, including localized and embed links, with `X-Spotify-Token` |
 | Yandex Music | `/users/<user>/playlists/<kind>`, with `X-Yandex-Music-Token` on this request |
 
 YouTube follows continuation pages and skips private, deleted, live, and upcoming
@@ -64,10 +64,11 @@ entries that have no on-demand track metadata. It fails rather than truncating
 when pagination loops or exceeds 100 continuation pages or 10,000 tracks.
 SoundCloud hydrates track IDs omitted from the initial set details.
 Yandex entries without embedded track details are skipped.
-Spotify returns the public embed's track catalog; artwork is `null` and the artist
-is the embed's subtitle. Spotify may expose only a subset of a large playlist.
-If the embed reports a total larger than its catalog, the request fails with
-`spotify_playlist_incomplete` rather than returning that known-incomplete list.
+Spotify loads playlist items from the Web API, following pages in order up to
+10,000 entries. Repeated tracks are preserved; null, local, episode and explicitly
+unplayable entries are skipped. Missing pages or inconsistent counts fail with
+`spotify_playlist_incomplete`. Access depends on the token's permissions and
+Spotify's API access rules; Spotify-owned editorial playlists may return `404`.
 Upstream document size limits can also reject very large playlists.
 
 Playlist lookups bypass the single-track Redis cache. Single-track responses,
@@ -116,14 +117,29 @@ match the encountered entries (`502 youtube_collection_incomplete`).
 | `youtube` | Public YouTube video results | YouTube / YouTube Music `/playlist?list=OLAK5uy_...` and watch links with that list | Search: initial page only. Albums: up to 100 continuations / 10,000 tracks; repeated tokens fail | None. Title, channel, duration and thumbnail; unavailable/live/upcoming entries excluded |
 | `soundcloud` | Public track search | Existing `/<user>/sets/<name>` and API `/playlists/<id>` links, including album sets | Search: first page. Sets: complete embedded list, at most 10,000 items; missing track details hydrated with concurrency 8 | None. Title, publisher/uploader, duration and artwork where available |
 | `yandex-music` | Catalog track search | `/album/<numeric-id>` | Search: page 0 only. Albums: ordered volumes, at most 10,000 entries, catalog count must match | Request-scoped `X-Yandex-Music-Token`. Existing track metadata fields |
-| `spotify` | Spotify Web API track search with server application credentials; first page, up to 50 results | `/album/<id>`, localized and embed variants | Public embed only, at most 10,000 tracks; a matching explicit `trackCount` is required, otherwise `502 spotify_album_incomplete` | No caller credentials. Search requires server-side `VOLNA_SPOTIFY_CLIENT_ID` and `VOLNA_SPOTIFY_CLIENT_SECRET`. Search returns title, artists, duration and artwork where available; embeds may have less metadata |
+| `spotify` | Web API track search; first page, up to 50 results | `/album/<id>`, localized and embed variants | Albums and playlists: sequential API pagination, up to 10,000 entries; missing pages or inconsistent counts fail | Request-scoped `X-Spotify-Token`. Track title, artist credits, duration and artwork where available; album tracks inherit album artwork |
 
-Spotify search uses the official Web API Client Credentials flow. Set both
-`VOLNA_SPOTIFY_CLIENT_ID` and `VOLNA_SPOTIFY_CLIENT_SECRET` on the server.
-Without them, search returns `502 spotify_search_not_configured`; upstream failures
-return `502 spotify_search_unavailable` or `spotify_search_bad_response`.
-The application token stays server-side and is never placed in a URL or log.
-Existing public track, playlist and album links need no application credentials. Spotify streaming uses SoundCloud matching with YouTube fallback,
+All Spotify catalog operations use the official [Web API](https://developer.spotify.com/documentation/web-api):
+track metadata, search, playlists, albums and metadata resolution before playback.
+Send an OAuth access token as the raw `X-Spotify-Token` value on each request,
+including `/v4/loadtracks` and streaming requests. Do not include a `Bearer ` prefix.
+Obtain and refresh the access token outside Volna. Its scopes, account country
+and Spotify application access tier determine which catalog entries are accessible.
+Volna does not exchange client IDs/secrets, refresh tokens or store access tokens
+in adapter state, logs or URLs. A missing token returns `401 spotify_token_required`;
+a malformed header returns `400 invalid_spotify_token_header`; a rejected or expired
+token returns `401 invalid_spotify_token`. Spotify permission failures return
+`401 spotify_access_denied`.
+
+```sh
+curl -fsS --get http://127.0.0.1:8080/api/v1/search \
+  -H 'X-Spotify-Token: …' \
+  --data-urlencode 'source=spotify' \
+  --data-urlencode 'query=Музыка' \
+  --data-urlencode 'limit=10'
+```
+
+Spotify streaming uses SoundCloud matching with YouTube fallback,
 **not native Spotify playback**. YouTube Music's `/browse/...` album links and dedicated Music search
 (`ytmsearch:`) are not supported; use its public album playlist URL.
 
@@ -131,7 +147,7 @@ Search and album metadata never open audio, bypass Redis, and use
 `Cache-Control: no-store`. Clients must resend their provider token when streaming
 a chosen track. Existing pooled clients, per-request timeouts, origin/redirect
 validation and body limits apply: YouTube documents 6 MiB, SoundCloud API 1 MiB,
-Yandex discovery 8 MiB and Spotify embeds 2 MiB. Album pagination is sequential;
+Yandex discovery 8 MiB and Spotify API responses 2 MiB per page. Album pagination is sequential;
 dropping the request drops in-flight metadata reads.
 
 The examples above are opt-in upstream smoke checks, not CI tests. Local fixtures
@@ -329,7 +345,7 @@ contract. The container runs the bundled EJS player-script solver in QuickJS-NG.
 
 Spotify accepts `https://open.spotify.com/track/<id>`, including Spotify's
 localized track URLs and embed links. Metadata and Lavalink track loading use
-Spotify's public embed catalog and keep the Spotify ID, artist credits, duration,
+Spotify's Web API with `X-Spotify-Token` and keep the Spotify ID, artist credits, duration,
 and artwork, regardless of the audio provider. Single tracks and tracks loaded
 from playlists or albums share the same playback policy:
 
@@ -384,9 +400,11 @@ Native and download failures are JSON.
 | Spotify URL does not identify a track | 400 | `spotify_unsupported_path` |
 | Spotify track/playlist not found, or neither playback provider has a match | 404 | `spotify_not_found`, `spotify_playback_no_match` |
 | Spotify playback providers failed or exceeded their resolution deadlines | 502 | `spotify_playback_unavailable` |
-| Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
-| Spotify search is not configured, or its API failed | 502 | `spotify_search_not_configured`, `spotify_search_unavailable`, `spotify_search_bad_response` |
-| Spotify embed reports an incomplete playlist catalog | 502 | `spotify_playlist_incomplete` |
+| Spotify Web API could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
+| Spotify token is missing | 401 | `spotify_token_required` |
+| Spotify token header is malformed | 400 | `invalid_spotify_token_header` |
+| Spotify rejected the token, or the token lacks permission | 401 | `invalid_spotify_token`, `spotify_access_denied` |
+| Spotify playlist or album pagination is incomplete or exceeds 10,000 entries | 502 | `spotify_playlist_incomplete`, `spotify_album_incomplete` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
 | Track does not exist | 404 | `yandex_not_found`, `soundcloud_not_found` |
 | Source cannot be reached | 502 | `yandex_unavailable`, `soundcloud_unavailable` |

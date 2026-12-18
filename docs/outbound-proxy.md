@@ -40,7 +40,7 @@ connection. Redis connections are not HTTP provider traffic and are unaffected.
 | SoundCloud | Website, public client-id scripts, API metadata/search/catalog hydration, supported short-link/embed resolution, transcoding endpoints, HLS playlists/init/segments, audio files |
 | Yandex Music | Catalog metadata/search/playlists/albums/download info, download XML descriptions, storage/CDN media |
 | YouTube | Watch/search/browse/player documents, player/challenge scripts, supported short links, Google Video media |
-| Spotify | Public embed catalog documents only |
+| Spotify | Web API track metadata, search, playlists, albums and collection pagination |
 
 Spotify playback tries the separately configured SoundCloud adapter first, then
 falls back to the separately configured YouTube adapter. Discovery and media
