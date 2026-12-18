@@ -1,161 +1,174 @@
-//! Public Spotify embed playlist catalog.
+//! Complete, bounded Spotify Web API playlists and albums.
 
-use serde::Deserialize;
+use http::HeaderValue;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use url::Url;
-use volna_core::{Metadata, ResolveError};
+use volna_core::{Album, Metadata, ResolveError};
 
-use super::{BAD_PATH, BAD_RESPONSE, NOT_FOUND, embed, item_id, valid_id};
+use super::{
+    BAD_RESPONSE, Spotify,
+    api::{Image, Track, search_track},
+    item_id,
+};
 
-pub(super) fn playlist_id(url: &Url) -> Result<Option<&str>, ResolveError> {
-    if !url
-        .path_segments()
-        .is_some_and(|segments| segments.into_iter().any(|part| part == "playlist"))
-    {
-        return Ok(None);
-    }
-    item_id(url, "playlist").map(Some).map_err(|_| BAD_PATH)
+const MAX_TRACKS: usize = 10_000;
+
+#[derive(Deserialize)]
+struct Page<T> {
+    items: Vec<T>,
+    total: usize,
+    offset: usize,
+    next: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Playlist {
+struct AlbumResponse {
     id: String,
-    #[serde(rename = "type")]
-    kind: String,
-    track_list: Vec<Row>,
-    track_count: Option<usize>,
+    name: String,
+    total_tracks: usize,
+    images: Vec<Image>,
+    tracks: Page<Track>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Row {
-    uri: String,
-    title: String,
-    subtitle: Option<String>,
-    duration: Option<u64>,
+struct PlaylistResponse {
+    id: String,
+    items: Option<Page<PlaylistItem>>,
+    tracks: Option<Page<PlaylistItem>>,
 }
 
-pub(super) fn metadata(html: &str, id: &str) -> Result<Vec<Metadata>, ResolveError> {
-    collection_metadata(html, id, "playlist")
+#[derive(Deserialize)]
+struct PlaylistItem {
+    item: Option<Value>,
+    track: Option<Value>,
+    is_local: Option<bool>,
 }
 
-pub(super) fn collection_metadata(
-    html: &str,
-    id: &str,
-    kind: &str,
-) -> Result<Vec<Metadata>, ResolveError> {
-    let entity = embed::entity(html)?;
-    let playlist: Playlist = serde_json::from_value(entity).map_err(|_| BAD_RESPONSE)?;
-    if playlist.id != id || playlist.kind != kind {
-        return Err(NOT_FOUND);
-    }
-    // Never present a known truncated embed as a complete playlist.
-    if playlist.track_list.len() > 10_000
-        || (kind == "album" && playlist.track_count.is_none())
-        || playlist
-            .track_count
-            .is_some_and(|count| count != playlist.track_list.len())
-    {
-        return Err(ResolveError::Upstream(if kind == "album" {
-            "spotify_album_incomplete"
-        } else {
-            "spotify_playlist_incomplete"
-        }));
-    }
-    playlist
-        .track_list
-        .into_iter()
-        .map(|row| {
-            let id = row
-                .uri
-                .strip_prefix("spotify:track:")
-                .filter(|id| valid_id(id))
-                .ok_or(BAD_RESPONSE)?;
-            let title = row.title.trim();
-            if title.is_empty() {
-                return Err(BAD_RESPONSE);
-            }
-            Ok(Metadata {
-                id: id.to_owned(),
-                source: "spotify",
-                title: title.to_owned(),
-                artist: row
-                    .subtitle
-                    .map(|artist| artist.trim().to_owned())
-                    .filter(|artist| !artist.is_empty()),
-                duration_ms: row.duration.filter(|duration| *duration != 0),
-                artwork_url: None,
-            })
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_an_embed_error_page_as_not_found() {
-        let page = r#"<script id="__NEXT_DATA__" type="application/json">
-        {"props":{"pageProps":{"status":404,"title":"Page not found"}},
-         "page":"/playlist/[id]","query":{"id":"5NH20mqK3oqinDhaLMNKo7"}}
-        </script>"#;
-        assert!(matches!(
-            metadata(page, "5NH20mqK3oqinDhaLMNKo7"),
-            Err(ResolveError::NotFound("spotify_not_found"))
-        ));
-    }
-
-    #[test]
-    fn albums_require_a_complete_public_catalog() {
-        let page = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
-            "type":"album","id":"4cOdK2wGLETKBW3PvgPWqT","trackCount":2,
-            "trackList":[
-                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"First"},
-                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"First"}
-            ]
-        }}}}}}</script>"#;
-        let id = "4cOdK2wGLETKBW3PvgPWqT";
-        assert_eq!(collection_metadata(page, id, "album").unwrap().len(), 2);
-        for page in [
-            page.replace("\"trackCount\":2,", ""),
-            page.replace("\"trackCount\":2", "\"trackCount\":3"),
-        ] {
-            assert_eq!(
-                collection_metadata(&page, id, "album").unwrap_err().code(),
-                "spotify_album_incomplete"
-            );
+impl Spotify {
+    pub(super) async fn resolve_album(
+        &self,
+        url: &Url,
+        credential: Option<&HeaderValue>,
+    ) -> Result<Option<Album>, ResolveError> {
+        if !has_kind(url, "album") {
+            return Ok(None);
         }
-    }
-
-    #[test]
-    fn reads_playlist_embed_and_preserves_duplicate_tracks() {
-        let page = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
-            "type":"playlist","id":"37i9dQZF1DXcBWIGoYBM5M","trackCount":2,
-            "trackList":[
-                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"Song","subtitle":"Artist","duration":123000},
-                {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"Song","subtitle":"Artist","duration":123000}
-            ]
-        }}}}}}</script>"#;
-        let tracks = metadata(page, "37i9dQZF1DXcBWIGoYBM5M").unwrap();
-        assert_eq!(tracks.len(), 2);
-        assert_eq!(tracks[0].id, "4cOdK2wGLETKBW3PvgPWqT");
-        assert_eq!(tracks[0].artist.as_deref(), Some("Artist"));
-        assert_eq!(tracks[0].duration_ms, Some(123_000));
-        assert!(metadata(page, "wrong-id").is_err());
-        assert!(
-            metadata(
-                &page.replace(r#""trackCount":2"#, r#""trackCount":3"#),
-                "37i9dQZF1DXcBWIGoYBM5M"
+        let id = item_id(url, "album")?;
+        let album: AlbumResponse = self.get(&format!("albums/{id}"), &[], credential).await?;
+        if album.id != id || album.name.trim().is_empty() {
+            return Err(BAD_RESPONSE);
+        }
+        if album.total_tracks != album.tracks.total {
+            return Err(ResolveError::Upstream("spotify_album_incomplete"));
+        }
+        let rows = self
+            .pages(
+                album.tracks,
+                &format!("albums/{id}/tracks"),
+                credential,
+                "spotify_album_incomplete",
             )
-            .is_err()
-        );
-        for prefix in ["playlist", "embed/playlist", "intl-de/playlist"] {
-            let url = Url::parse(&format!(
-                "https://open.spotify.com/{prefix}/37i9dQZF1DXcBWIGoYBM5M"
-            ))
-            .unwrap();
-            assert_eq!(playlist_id(&url).unwrap(), Some("37i9dQZF1DXcBWIGoYBM5M"));
+            .await?;
+        let tracks = rows
+            .into_iter()
+            .filter_map(|track| track.into_catalog(&album.images).transpose())
+            .map(|track| track.map(|track| search_track(track.metadata)))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(Album {
+            name: album.name,
+            tracks,
+        }))
+    }
+
+    pub(super) async fn resolve_playlist(
+        &self,
+        url: &Url,
+        credential: Option<&HeaderValue>,
+    ) -> Result<Option<Vec<Metadata>>, ResolveError> {
+        if !has_kind(url, "playlist") {
+            return Ok(None);
+        }
+        let id = item_id(url, "playlist")?;
+        let playlist: PlaylistResponse = self
+            .get(&format!("playlists/{id}"), &[], credential)
+            .await?;
+        if playlist.id != id {
+            return Err(BAD_RESPONSE);
+        }
+        let rows = self
+            .pages(
+                playlist.items.or(playlist.tracks).ok_or(BAD_RESPONSE)?,
+                &format!("playlists/{id}/items"),
+                credential,
+                "spotify_playlist_incomplete",
+            )
+            .await?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            if row.is_local == Some(true) {
+                continue;
+            }
+            let Some(item) = row.item.or(row.track) else {
+                continue;
+            };
+            match item.get("type").and_then(Value::as_str) {
+                Some("episode") => continue,
+                Some("track") => {}
+                _ => return Err(BAD_RESPONSE),
+            }
+            let track: Track = serde_json::from_value(item).map_err(|_| BAD_RESPONSE)?;
+            if let Some(track) = track.into_catalog(&[])? {
+                tracks.push(track.metadata);
+            }
+        }
+        Ok(Some(tracks))
+    }
+
+    async fn pages<T: DeserializeOwned>(
+        &self,
+        mut page: Page<T>,
+        path: &str,
+        credential: Option<&HeaderValue>,
+        incomplete: &'static str,
+    ) -> Result<Vec<T>, ResolveError> {
+        let total = page.total;
+        if total > MAX_TRACKS {
+            return Err(ResolveError::Upstream(incomplete));
+        }
+        let mut rows = Vec::with_capacity(total);
+        loop {
+            if page.offset != rows.len()
+                || page.total != total
+                || page.items.len() > total - rows.len()
+            {
+                return Err(ResolveError::Upstream(incomplete));
+            }
+            let count = page.items.len();
+            rows.extend(page.items);
+            if rows.len() == total {
+                if page.next.is_some() {
+                    return Err(ResolveError::Upstream(incomplete));
+                }
+                return Ok(rows);
+            }
+            if count == 0 || page.next.is_none() {
+                return Err(ResolveError::Upstream(incomplete));
+            }
+            // Never follow a server-supplied URL with credentials. Build the next
+            // page on our fixed API origin using the number of entries consumed.
+            page = self
+                .get(
+                    path,
+                    &[("limit", "50".into()), ("offset", rows.len().to_string())],
+                    credential,
+                )
+                .await?;
         }
     }
+}
+
+fn has_kind(url: &Url, kind: &str) -> bool {
+    url.path_segments()
+        .is_some_and(|segments| segments.into_iter().any(|part| part == kind))
 }

@@ -72,17 +72,18 @@ Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the sourc
 Pass a playlist link to `/api/v1/metadata` to get an ordered array of tracks from
 any of the four sources. Streaming still operates on single tracks.
 See the [API reference](docs/api.md#playlist-metadata) for supported links and
-provider limits, including Spotify's public embed catalog.
+provider limits, including Spotify Web API pagination.
 
 ### 🔎 Search and albums
-Search YouTube, SoundCloud or Yandex Music with
+Search YouTube, SoundCloud, Yandex Music or Spotify with
 `/api/v1/search?source=youtube&query=music&limit=10`. Each result includes a
 playable source URL; no audio is downloaded. Queries are limited to 512 UTF-8
 bytes and results to 1–50 (default 10), from the first search page.
 Album links load ordered track arrays through `/api/v1/metadata`.
 Lavalink supports `ytsearch:`, `scsearch:` and album collections.
-Yandex needs a request token. Spotify search is unsupported; album metadata
-requires a verifiably complete public embed catalog. YouTube Music albums use
+Yandex and Spotify need a token on every request: `X-Yandex-Music-Token` and
+`X-Spotify-Token`, respectively. Spotify uses the same Web API for tracks, search,
+playlists and albums. YouTube Music albums use
 their public `OLAK5uy_...` playlist links, not `/browse/...` links.
 See the [capability matrix and examples](docs/api.md#search-and-albums) for
 supported links, pagination limits and errors.
@@ -142,7 +143,8 @@ curl -o track.m4a 'http://127.0.0.1:8080/m4a/https://www.youtube.com/watch?v=aqz
 Spotify track links work too:
 
 ```sh
-curl -o track 'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
+curl -H 'X-Spotify-Token: …' -o track \
+  'http://127.0.0.1:8080/?url=https://open.spotify.com/track/<id>'
 ```
 
 Yandex Music links also need your token in the `X-Yandex-Music-Token` header.
@@ -167,7 +169,7 @@ Configuration uses the same environment variables as other installations.
 | Yandex Music | Tracks | Yours | Yandex Music |
 | SoundCloud | Tracks | None | SoundCloud |
 | YouTube | Public videos, including `music.youtube.com` and `youtu.be` | None | YouTube, audio only |
-| Spotify | Public tracks | None | **SoundCloud** first, then **YouTube** fallback |
+| Spotify | Web API tracks | `X-Spotify-Token` | **SoundCloud** first, then **YouTube** fallback |
 
 Worth knowing:
 
@@ -189,7 +191,7 @@ Volna already turns links into music. We're nowhere near done.
 **On the roadmap:**
 
 - 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
-- 🔎 **More discovery capabilities**, including authorized Spotify search
+- 🔎 **More discovery capabilities**, including advanced catalog search
 - ⏩ **Broader byte-range support** beyond Yandex direct files
 - 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
 - 🔑 **Auth**, plus a **credential store** for your source accounts
@@ -218,7 +220,7 @@ Each source lives in its own crate, so you can jump in without learning the whol
 | `VOLNA_SOUNDCLOUD_PROXY` | inherit default | SoundCloud override |
 | `VOLNA_YANDEX_MUSIC_PROXY` | inherit default | Yandex Music override |
 | `VOLNA_YOUTUBE_PROXY` | inherit default | YouTube override, including Spotify audio |
-| `VOLNA_SPOTIFY_PROXY` | inherit default | Spotify catalog override, not audio |
+| `VOLNA_SPOTIFY_PROXY` | inherit default | Spotify catalog and search override, not audio |
 | `RUST_LOG` | `info` | Log filter. In Docker, `-e 'RUST_LOG=warn'` |
 
 Redis is optional and caches metadata only. Tokens are not stored.

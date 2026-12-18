@@ -2109,7 +2109,6 @@ dependencies = [
  "futures-util",
  "http",
  "log",
- "regex",
  "reqwest",
  "serde",
  "serde_json",
