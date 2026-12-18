@@ -3,6 +3,7 @@
 mod embed;
 mod playback;
 mod playlist;
+mod search;
 
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ type OpenMatch =
 pub struct Spotify {
     http: Client,
     open_match: Box<OpenMatch>,
+    search: search::SearchClient,
 }
 
 impl Spotify {
@@ -89,6 +91,7 @@ impl Spotify {
         Ok(Self {
             http,
             open_match: Box::new(open_match),
+            search: search::SearchClient::from_env(),
         })
     }
 
@@ -136,6 +139,14 @@ impl Spotify {
 impl Provider for Spotify {
     fn source(&self) -> &'static str {
         "spotify"
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a volna_core::SearchQuery,
+        _: Option<&'a HeaderValue>,
+    ) -> volna_core::SearchFuture<'a> {
+        Box::pin(async move { self.discover(query).await })
     }
 
     fn album<'a>(

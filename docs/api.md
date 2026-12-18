@@ -116,11 +116,14 @@ match the encountered entries (`502 youtube_collection_incomplete`).
 | `youtube` | Public YouTube video results | YouTube / YouTube Music `/playlist?list=OLAK5uy_...` and watch links with that list | Search: initial page only. Albums: up to 100 continuations / 10,000 tracks; repeated tokens fail | None. Title, channel, duration and thumbnail; unavailable/live/upcoming entries excluded |
 | `soundcloud` | Public track search | Existing `/<user>/sets/<name>` and API `/playlists/<id>` links, including album sets | Search: first page. Sets: complete embedded list, at most 10,000 items; missing track details hydrated with concurrency 8 | None. Title, publisher/uploader, duration and artwork where available |
 | `yandex-music` | Catalog track search | `/album/<numeric-id>` | Search: page 0 only. Albums: ordered volumes, at most 10,000 entries, catalog count must match | Request-scoped `X-Yandex-Music-Token`. Existing track metadata fields |
-| `spotify` | Unsupported (`501`) | `/album/<id>`, localized and embed variants | Public embed only, at most 10,000 tracks; a matching explicit `trackCount` is required, otherwise `502 spotify_album_incomplete` | No credentials for public URLs. Embed title, subtitle artist and duration; artwork may be absent |
+| `spotify` | Spotify Web API track search with server application credentials; first page, up to 50 results | `/album/<id>`, localized and embed variants | Public embed only, at most 10,000 tracks; a matching explicit `trackCount` is required, otherwise `502 spotify_album_incomplete` | No caller credentials. Search requires server-side `VOLNA_SPOTIFY_CLIENT_ID` and `VOLNA_SPOTIFY_CLIENT_SECRET`. Search returns title, artists, duration and artwork where available; embeds may have less metadata |
 
-Spotify's public embed is not an authorized search/ISRC API. OAuth-backed
-discovery is not implemented, and no credentials are made mandatory for existing
-public links. Spotify streaming uses SoundCloud matching with YouTube fallback,
+Spotify search uses the official Web API Client Credentials flow. Set both
+`VOLNA_SPOTIFY_CLIENT_ID` and `VOLNA_SPOTIFY_CLIENT_SECRET` on the server.
+Without them, search returns `502 spotify_search_not_configured`; upstream failures
+return `502 spotify_search_unavailable` or `spotify_search_bad_response`.
+The application token stays server-side and is never placed in a URL or log.
+Existing public track, playlist and album links need no application credentials. Spotify streaming uses SoundCloud matching with YouTube fallback,
 **not native Spotify playback**. YouTube Music's `/browse/...` album links and dedicated Music search
 (`ytmsearch:`) are not supported; use its public album playlist URL.
 
@@ -382,6 +385,7 @@ Native and download failures are JSON.
 | Spotify track/playlist not found, or neither playback provider has a match | 404 | `spotify_not_found`, `spotify_playback_no_match` |
 | Spotify playback providers failed or exceeded their resolution deadlines | 502 | `spotify_playback_unavailable` |
 | Spotify embed catalog could not be reached or read | 502 | `spotify_unavailable`, `spotify_bad_response` |
+| Spotify search is not configured, or its API failed | 502 | `spotify_search_not_configured`, `spotify_search_unavailable`, `spotify_search_bad_response` |
 | Spotify embed reports an incomplete playlist catalog | 502 | `spotify_playlist_incomplete` |
 | YouTube search could not be reached or read | 502 | `youtube_search_unavailable`, `youtube_search_bad_response` |
 | Track does not exist | 404 | `yandex_not_found`, `soundcloud_not_found` |

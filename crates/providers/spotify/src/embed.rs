@@ -92,7 +92,7 @@ fn catalog_track(track: Track) -> Result<CatalogTrack, ResolveError> {
         identity
             .image
             .into_iter()
-            .filter(|image| artwork(&image.url))
+            .filter(|image| valid_artwork(&image.url))
             .max_by_key(|image| image.width)
             .map(|image| image.url)
     });
@@ -109,7 +109,7 @@ fn catalog_track(track: Track) -> Result<CatalogTrack, ResolveError> {
     })
 }
 
-fn artwork(raw: &str) -> bool {
+pub(super) fn valid_artwork(raw: &str) -> bool {
     Url::parse(raw).is_ok_and(|url| {
         url.scheme() == "https"
             && url.username().is_empty()

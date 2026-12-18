@@ -81,8 +81,9 @@ playable source URL; no audio is downloaded. Queries are limited to 512 UTF-8
 bytes and results to 1–50 (default 10), from the first search page.
 Album links load ordered track arrays through `/api/v1/metadata`.
 Lavalink supports `ytsearch:`, `scsearch:` and album collections.
-Yandex needs a request token. Spotify search is unsupported; album metadata
-requires a verifiably complete public embed catalog. YouTube Music albums use
+Yandex needs a request token. Spotify search needs server-side
+`VOLNA_SPOTIFY_CLIENT_ID` and `VOLNA_SPOTIFY_CLIENT_SECRET`; callers need no Spotify login.
+Spotify album metadata requires a verifiably complete public embed catalog. YouTube Music albums use
 their public `OLAK5uy_...` playlist links, not `/browse/...` links.
 See the [capability matrix and examples](docs/api.md#search-and-albums) for
 supported links, pagination limits and errors.
@@ -189,7 +190,7 @@ Volna already turns links into music. We're nowhere near done.
 **On the roadmap:**
 
 - 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
-- 🔎 **More discovery capabilities**, including authorized Spotify search
+- 🔎 **More discovery capabilities**, including advanced catalog search
 - ⏩ **Broader byte-range support** beyond Yandex direct files
 - 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
 - 🔑 **Auth**, plus a **credential store** for your source accounts
@@ -218,7 +219,8 @@ Each source lives in its own crate, so you can jump in without learning the whol
 | `VOLNA_SOUNDCLOUD_PROXY` | inherit default | SoundCloud override |
 | `VOLNA_YANDEX_MUSIC_PROXY` | inherit default | Yandex Music override |
 | `VOLNA_YOUTUBE_PROXY` | inherit default | YouTube override, including Spotify audio |
-| `VOLNA_SPOTIFY_PROXY` | inherit default | Spotify catalog override, not audio |
+| `VOLNA_SPOTIFY_PROXY` | inherit default | Spotify catalog and search override, not audio |
+| `VOLNA_SPOTIFY_CLIENT_ID` / `VOLNA_SPOTIFY_CLIENT_SECRET` | unset | Spotify application credentials for search; both are required |
 | `RUST_LOG` | `info` | Log filter. In Docker, `-e 'RUST_LOG=warn'` |
 
 Redis is optional and caches metadata only. Tokens are not stored.

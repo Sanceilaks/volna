@@ -331,8 +331,8 @@ mod tests {
             ),
             (
                 "source=spotify&query=music",
-                StatusCode::NOT_IMPLEMENTED,
-                "not_implemented",
+                StatusCode::BAD_GATEWAY,
+                "spotify_search_not_configured",
             ),
             (
                 "source=youtube&query=error",
