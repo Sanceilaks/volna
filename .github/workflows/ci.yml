@@ -22,4 +22,6 @@ jobs:
       - run: |
           docker run -d --name volna -p 127.0.0.1:8080:8080 volna:ci
           trap 'docker logs volna; docker rm -f volna' EXIT
-          curl --retry 5 --retry-connrefused --fail http://127.0.0.1:8080/healthz
+          # Docker can reset connections while the application initializes clients.
+          curl --retry 5 --retry-all-errors --retry-max-time 30 \
+            --connect-timeout 2 --max-time 5 --fail http://127.0.0.1:8080/healthz

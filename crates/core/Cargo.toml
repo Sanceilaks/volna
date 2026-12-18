@@ -10,11 +10,15 @@ bytes.workspace = true
 futures-core.workspace = true
 http.workspace = true
 mime.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 
 [lints]
 workspace = true

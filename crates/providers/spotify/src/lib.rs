@@ -40,8 +40,22 @@ impl Spotify {
         + Sync
         + 'static,
     ) -> Self {
+        Self::with_playback_and_transport(&volna_core::OutboundRoute::default(), providers, youtube)
+            .expect("Spotify HTTP client builds")
+    }
+
+    /// Use the configured catalog route and registered playback adapters.
+    /// The registry snapshot must not contain this adapter.
+    pub fn with_playback_and_transport(
+        route: &volna_core::OutboundRoute,
+        providers: volna_core::Providers,
+        youtube: impl Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static>
+        + Send
+        + Sync
+        + 'static,
+    ) -> reqwest::Result<Self> {
         let playback = std::sync::Arc::new(playback::Playback::new(providers, Box::new(youtube)));
-        Self::new(move |track, artist, format| {
+        Self::with_transport(route, move |track, artist, format| {
             let playback = std::sync::Arc::clone(&playback);
             Box::pin(async move { playback.open(track, artist, format).await })
         })
@@ -54,16 +68,28 @@ impl Spotify {
         + Sync
         + 'static,
     ) -> Self {
-        let http = Client::builder()
+        Self::with_transport(&volna_core::OutboundRoute::default(), open_match)
+            .expect("Spotify HTTP client builds")
+    }
+
+    /// Routes catalog requests independently of the injected audio lookup.
+    pub fn with_transport(
+        route: &volna_core::OutboundRoute,
+        open_match: impl Fn(Metadata, Option<String>, AudioFormat) -> OpenAudioFuture<'static>
+        + Send
+        + Sync
+        + 'static,
+    ) -> reqwest::Result<Self> {
+        let http = route
+            .apply(Client::builder())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
             .redirect(Policy::none())
-            .build()
-            .expect("Spotify HTTP client builds");
-        Self {
+            .build()?;
+        Ok(Self {
             http,
             open_match: Box::new(open_match),
-        }
+        })
     }
 
     async fn lookup(&self, id: &str) -> Result<embed::CatalogTrack, ResolveError> {
@@ -74,12 +100,13 @@ impl Spotify {
     async fn embed_page(&self, kind: &str, id: &str) -> Result<String, ResolveError> {
         let mut endpoint = Url::parse(ORIGIN).expect("constant Spotify origin");
         endpoint.set_path(&format!("/embed/{kind}/{id}"));
-        let mut response = self
-            .http
-            .get(endpoint)
-            .send()
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+        let mut response = self.http.get(endpoint).send().await.map_err(|error| {
+            log::warn!(
+                "spotify.catalog.failed reason={}",
+                volna_core::transport_failure_reason(&error)
+            );
+            UNAVAILABLE
+        })?;
         log::debug!(
             "spotify.embed.response track_id={id} status={}",
             response.status().as_u16()
@@ -243,6 +270,49 @@ fn valid_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use volna_core::Providers;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catalog_uses_its_proxy_without_invoking_audio_transport() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = format!("http://user:secret@{}", proxy.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("connect open.spotify.com:443 http/1.1"));
+            assert!(request.contains("proxy-authorization: basic "));
+            socket
+                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let provider =
+            Spotify::with_playback_and_transport(&route, Providers::default(), |_, _, _| {
+                panic!("catalog must not use audio lookup")
+            })
+            .unwrap();
+        let url = Url::parse("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT").unwrap();
+        assert!(
+            timeout(Duration::from_secs(3), provider.metadata(&url, None))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn validates_spotify_ids_consistently_for_tracks_and_playlists() {

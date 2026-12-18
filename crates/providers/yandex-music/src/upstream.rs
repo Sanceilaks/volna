@@ -26,9 +26,13 @@ pub(super) const UPSTREAM_USER_AGENT: &str = "Yandex-Music-API";
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_BODY: usize = 1024 * 1024;
 
-pub(super) fn build_client(base: &Url) -> reqwest::Result<reqwest::Client> {
+pub(super) fn build_client(
+    base: &Url,
+    route: &volna_core::OutboundRoute,
+) -> reqwest::Result<reqwest::Client> {
     let allowed = base.clone();
-    reqwest::Client::builder()
+    route
+        .apply(reqwest::Client::builder())
         .user_agent(UPSTREAM_USER_AGENT)
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(REQUEST_TIMEOUT)
@@ -133,13 +137,10 @@ pub(super) fn status_failure(status: reqwest::StatusCode) -> Failure {
 }
 
 pub(super) fn transport_failure(err: reqwest::Error) -> Failure {
-    if err.is_redirect() {
-        log::warn!("yandex.music.track.failed reason=redirect");
-    } else if err.is_timeout() {
-        log::warn!("yandex.music.track.failed reason=timeout");
-    } else {
-        log::warn!("yandex.music.track.failed reason=transport error={err}");
-    }
+    log::warn!(
+        "yandex.music.track.failed reason={}",
+        volna_core::transport_failure_reason(&err)
+    );
     Failure::Unavailable
 }
 
@@ -147,13 +148,10 @@ pub(super) fn transport_failure(err: reqwest::Error) -> Failure {
 ///
 /// The error text from the HTTP client includes that URL, so it is not logged.
 pub(super) fn redacted_transport_failure(err: reqwest::Error) -> Failure {
-    if err.is_redirect() {
-        log::warn!("yandex.music.audio.failed reason=redirect");
-    } else if err.is_timeout() {
-        log::warn!("yandex.music.audio.failed reason=timeout");
-    } else {
-        log::warn!("yandex.music.audio.failed reason=transport");
-    }
+    log::warn!(
+        "yandex.music.audio.failed reason={}",
+        volna_core::transport_failure_reason(&err)
+    );
     Failure::Unavailable
 }
 

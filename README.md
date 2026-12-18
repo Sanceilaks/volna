@@ -214,9 +214,23 @@ Each source lives in its own crate, so you can jump in without learning the whol
 | `VOLNA_BIND` | `127.0.0.1:8080`, or `0.0.0.0:8080` in the image | Listen address |
 | `VOLNA_REDIS_URL` | unset | Cache successful metadata lookups |
 | `VOLNA_METADATA_TTL_SECS` | `600` | How long a cached lookup lives. `0` leaves Redis unused |
+| `VOLNA_OUTBOUND_PROXY` | `direct` | Default provider route: `direct`, `http://…`, or `https://…` |
+| `VOLNA_SOUNDCLOUD_PROXY` | inherit default | SoundCloud override |
+| `VOLNA_YANDEX_MUSIC_PROXY` | inherit default | Yandex Music override |
+| `VOLNA_YOUTUBE_PROXY` | inherit default | YouTube override, including Spotify audio |
+| `VOLNA_SPOTIFY_PROXY` | inherit default | Spotify catalog override, not audio |
 | `RUST_LOG` | `info` | Log filter. In Docker, `-e 'RUST_LOG=warn'` |
 
 Redis is optional and caches metadata only. Tokens are not stored.
+
+Outbound routes are validated at startup and use pooled clients for metadata,
+search, assets, short links and media. Proxy URLs support Basic authentication
+and HTTPS CONNECT. Set an override to `direct` to bypass the default proxy.
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (including lowercase forms)
+are ignored; a failed proxy never triggers a direct retry. SOCKS is not supported.
+Only use trusted proxies; HTTP proxy authentication is not encrypted.
+See [outbound proxy configuration](docs/outbound-proxy.md) for Docker/Nix
+examples, DNS behavior, security limitations and measurements.
 
 ## 📚 Documentation
 

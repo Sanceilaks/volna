@@ -30,30 +30,48 @@ fn is_music_host(host: &str) -> bool {
 /// Both HTTP clients are reused across requests. The token is not stored on this
 /// value: each call receives the credential for that request alone, and only the
 /// catalog client is allowed to send it.
-#[derive(Debug)]
 pub struct YandexMusic {
     catalog: reqwest::Client,
     media: reqwest::Client,
     base: Url,
 }
 
+impl std::fmt::Debug for YandexMusic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YandexMusic").finish_non_exhaustive()
+    }
+}
+
 impl YandexMusic {
     /// Builds an adapter aimed at `https://api.music.yandex.net`.
     pub fn new() -> Self {
-        let base = Url::parse("https://api.music.yandex.net").expect("production API URL is valid");
-        Self::with_base(base)
+        Self::with_transport(&volna_core::OutboundRoute::default())
+            .expect("Yandex Music HTTP clients build")
     }
 
+    /// Builds pooled catalog and media clients using the selected route.
+    pub fn with_transport(route: &volna_core::OutboundRoute) -> reqwest::Result<Self> {
+        let base = Url::parse("https://api.music.yandex.net").expect("production API URL is valid");
+        Self::with_base_and_transport(base, route)
+    }
+
+    #[cfg(test)]
     fn with_base(base: Url) -> Self {
-        let catalog = upstream::build_client(&base)
-            .expect("Yandex Music catalog client builds with the compiled TLS backend");
-        let media = audio::build_media_client(&base)
-            .expect("Yandex Music media client builds with the compiled TLS backend");
-        Self {
+        Self::with_base_and_transport(base, &volna_core::OutboundRoute::default())
+            .expect("Yandex Music HTTP clients build")
+    }
+
+    fn with_base_and_transport(
+        base: Url,
+        route: &volna_core::OutboundRoute,
+    ) -> reqwest::Result<Self> {
+        let catalog = upstream::build_client(&base, route)?;
+        let media = audio::build_media_client(&base, route)?;
+        Ok(Self {
             catalog,
             media,
             base,
-        }
+        })
     }
 
     async fn resolve(

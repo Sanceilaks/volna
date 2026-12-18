@@ -2,6 +2,23 @@
 
 SoundCloud, YouTube, and Spotify need no caller credentials. Yandex Music needs the listener's token on every request. Volna forwards that token only to `api.music.yandex.net`, and only for the request that carried it. The host that sends the audio never sees it.
 
+## Outbound transport
+
+Proxy routing is server-side startup configuration, never an API parameter or
+request header. The default route is direct; provider overrides can choose an
+authenticated HTTP/HTTPS proxy or explicit direct mode. The same provider route
+covers metadata, search, playlists/albums, player/challenge assets, supported
+short links and media CDN requests. Spotify uses its own route for the catalog,
+the SoundCloud route for primary audio lookup/streaming, and the YouTube route
+for fallback audio lookup/streaming.
+
+Origin checks, redirect validation, body limits, streaming backpressure and
+cancellation remain in effect. Proxy failures use the existing provider
+unavailable/error mapping; they do not retry directly or expose proxy addresses
+or credentials. Startup configuration errors abort before the listener opens.
+SOCKS and ambient proxy variables are unsupported. See
+[configuration, DNS and security details](outbound-proxy.md).
+
 ## Native API
 
 ```sh
