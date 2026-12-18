@@ -15,7 +15,9 @@ pub use provider::{
     AlbumFuture, MetadataFuture, MetadataIdentity, PlaylistFuture, Provider, Providers,
     SearchFuture,
 };
-pub use stream::{AudioFormat, AudioStream, OpenAudioFuture};
+pub use stream::{
+    AudioFormat, AudioRequest, AudioStream, ByteRange, OpenAudioFuture, ResolvedRange,
+};
 
 use serde::Serialize;
 
@@ -129,6 +131,8 @@ pub enum ResolveError {
     Upstream(&'static str),
     /// No available audio representation matches the requested format.
     AudioFormatUnavailable,
+    /// A valid range cannot overlap this representation.
+    RangeNotSatisfiable(Option<u64>),
     /// The selected provider has yet to implement the requested operation.
     NotImplemented,
 }
@@ -146,6 +150,7 @@ impl ResolveError {
             | Self::NotFound(code)
             | Self::Upstream(code) => code,
             Self::AudioFormatUnavailable => "audio_format_unavailable",
+            Self::RangeNotSatisfiable(_) => "range_not_satisfiable",
             Self::NotImplemented => "not_implemented",
         }
     }

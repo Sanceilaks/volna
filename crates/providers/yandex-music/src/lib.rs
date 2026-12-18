@@ -107,9 +107,8 @@ impl YandexMusic {
         let link = TrackLink::parse(url).map_err(Failure::into_resolve)?;
         log::debug!("yandex.music.audio.started id={}", link.track_id());
         let authorization = authorization(credential)?;
-        self.open_track(authorization, &link)
+        self.open_track(authorization, &link, volna_core::AudioRequest::default())
             .await
-            .map_err(Failure::into_resolve)
     }
 }
 
@@ -130,6 +129,25 @@ impl Default for YandexMusic {
 }
 
 impl Provider for YandexMusic {
+    fn open_audio_request<'a>(
+        &'a self,
+        url: &'a Url,
+        credential: Option<&'a HeaderValue>,
+        format: volna_core::AudioFormat,
+        request: volna_core::AudioRequest,
+    ) -> OpenAudioFuture<'a> {
+        Box::pin(async move {
+            let link = TrackLink::parse(url).map_err(Failure::into_resolve)?;
+            let audio = self
+                .open_track(authorization(credential)?, &link, request)
+                .await?;
+            if !format.accepts(audio.content_type()) {
+                return Err(ResolveError::AudioFormatUnavailable);
+            }
+            Ok(audio)
+        })
+    }
+
     fn source(&self) -> &'static str {
         "yandex-music"
     }

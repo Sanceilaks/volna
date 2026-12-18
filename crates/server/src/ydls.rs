@@ -4,11 +4,11 @@ use std::{borrow::Cow, sync::Arc};
 
 use crate::{
     routes::{AppState, failure, resolve_failure},
-    stream::{audio_response, no_store},
+    stream::{audio_request, audio_response, no_store},
 };
 use axum::{
     extract::{OriginalUri, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::Response,
 };
 
@@ -17,6 +17,7 @@ use volna_core::{AudioFormat, ResolveError};
 pub(crate) async fn download(
     State(state): State<Arc<AppState>>,
     OriginalUri(uri): OriginalUri,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let request = match Download::parse(&uri) {
@@ -25,7 +26,12 @@ pub(crate) async fn download(
     };
     let mut response = match state
         .providers
-        .open_audio_as(&request.url, &headers, request.format)
+        .open_audio_request(
+            &request.url,
+            &headers,
+            request.format,
+            audio_request(&headers, &method),
+        )
         .await
     {
         Ok(audio) if request.format.accepts(audio.content_type()) => audio_response(audio),

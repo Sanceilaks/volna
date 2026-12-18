@@ -152,7 +152,88 @@ curl -f --get http://127.0.0.1:8080/api/v1/stream \
   -o track
 ```
 
-The body is the source file, from the first byte, with the source `Content-Type`. Playback starts at the beginning.
+Without `Range`, the body is the source file from the first byte, with the source
+`Content-Type`.
+
+### HTTP byte ranges
+
+Native streams and both ydls download forms accept a single `Range` on GET:
+`bytes=0-1023` (closed), `bytes=1024-` (open), or `bytes=-1024` (suffix).
+Supported representations return `206`, `Content-Range: bytes start-end/total`,
+the exact **returned body** `Content-Length`, and `Accept-Ranges: bytes`.
+The representation total is distinct from the body length. Oversized ends are
+clamped; a suffix longer than the file selects the whole file as a `206`.
+Non-overlapping ranges (including a zero suffix or an empty representation)
+return `416`, `{"error":"range_not_satisfiable"}`, and `Content-Range:
+bytes */total` when the upstream supplies a total.
+
+Malformed/reversed/overflowing ranges, unknown units, multipart ranges and
+repeated Range headers are ignored: the response is a normal full `200`, not
+multipart. A provider without range support also ignores Range and returns a
+full `200` with `Accept-Ranges: none`. Unknown lengths are never guessed.
+All responses remain `Cache-Control: no-store`; tokens must be resent.
+
+HEAD is supported on native streams and ydls downloads. It ignores Range and
+returns the headers/status of a normal GET with no response body. It opens the
+upstream to discover metadata, then drops it **without polling audio chunks**;
+it is not a free metadata endpoint. Errors before streaming retain the usual
+JSON error shape (HEAD omits its body).
+
+| Provider / representation | Byte ranges | Identity and limitations |
+| --- | --- | --- |
+| Yandex Music legacy direct file (MP3/AAC/FLAC as selected upstream) | Verified single ranges | A `206` must have the exact requested boundaries, numeric total, matching body length and identity encoding. A full `200` is never relabeled partial. No decrypting, transcoding or segmented seeking. |
+| SoundCloud progressive | Not enabled | File selection can move between candidates/previews; no pinned representation/validator contract yet. Full response only. |
+| SoundCloud HLS | Not enabled | Concatenated initialization/media segments have no stable global byte offsets/total. Encrypted playlists remain unavailable. |
+| YouTube direct audio | Not enabled | Re-solving expiring URLs and selecting formats does not yet provide a pinned representation contract. Full response only; no DASH/HLS seek synthesis. |
+| Spotify via YouTube match | Not enabled | A new match can choose another recording/encoding. Range is deliberately ignored, never delegated to a new match as a resume. Use a concrete matched source URL separately, not a Spotify URL, for any future resumable workflow. |
+| Transcoded output | Not available | Conversion remains `501`; no temporary whole-file buffering. |
+
+Strong upstream ETags are returned when available on Yandex files. To avoid
+combining different representations, save that ETag and send `If-Range:
+"saved-etag"` with subsequent ranges. A successful partial response must repeat
+that exact strong ETag; a changed or missing validator on `206` is a startup
+`502` (`yandex_bad_range_response`), never mixed bytes. An upstream `200` after
+If-Range is a full replacement: clients must truncate/restart, **not append**.
+Weak ETags, HTTP-date If-Range values, invalid or repeated validators conservatively
+disable Range and use a full GET. Without If-Range, reopening only describes the
+currently selected representation; identity across requests is not promised.
+
+Yandex media URLs are resolved afresh per request and never cached with
+credentials. There is no mid-body URL refresh/retry: transfer failures abort the
+body, and the client must reopen with its saved validator. Upstream destinations
+and redirects retain the adapter allowlist; only the catalog sees the request
+token. Unsupported upstream partial responses fail before headers are committed.
+Streaming remains pull-based: no prefix download/discard, detached reader task,
+unbounded storage or additional media probe. Disconnect drops the upstream body.
+HTTP offsets are **not time seeking**: Lavalink `isSeekable` remains false and
+position controls remain unsupported.
+
+#### Opt-in smoke and startup measurements
+
+Start Volna, then set `SOURCE_URL` to an accessible Yandex track and
+`YANDEX_MUSIC_TOKEN` privately in your environment. Run:
+
+```sh
+VOLNA_RANGE_SMOKE=1 python3 scripts/range-smoke.py
+```
+
+The smoke downloads at most 3072 media bytes: a 2048-byte prefix and two
+512-byte middle reopens guarded by the same strong ETag. It fails if the
+representation does not support verified ranges/validators. It does not print
+tokens or signed URLs and never runs in CI. Do not enable request-header tracing.
+No real-service smoke result is claimed here: it requires operator credentials
+and an accessible representation.
+
+```sh
+cargo test --locked --release -p volna-yandex-music range_startup_measurement -- --ignored --nocapture
+```
+
+A local release run (200 alternating samples each, reused client, localhost mock,
+headers-ready timing, connection closed per request) measured full startup
+134.170 µs versus range startup 135.642 µs: +1.472 µs (~1.1%).
+Both use one media request and no prefix read. This isolates media-open overhead,
+not catalog lookup, DNS/TLS, production latency, or a statistically significant
+performance guarantee. The normal no-range path adds no network round trips.
 
 ## Lavalink v4
 

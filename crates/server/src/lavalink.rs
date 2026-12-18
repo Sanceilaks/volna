@@ -221,6 +221,7 @@ fn load_failure(error: ResolveError) -> LoadResult {
             LoadError::result("Invalid search query", "common", "invalid_search")
         }
         ResolveError::InvalidUrl
+        | ResolveError::RangeNotSatisfiable(_)
         | ResolveError::UnsupportedSource
         | ResolveError::UnsupportedPath(_)
         | ResolveError::NotFound(_) => LoadResult::Empty(()),

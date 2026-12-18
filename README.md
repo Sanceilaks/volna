@@ -178,7 +178,8 @@ Every source is a separate crate behind one `Provider` trait, so [adding a new o
 
 ## 🚧 Not there yet
 
-- No transcoding or seeking.
+- No transcoding or time seeking. Verified single HTTP byte ranges are available
+  for Yandex direct files; see [the capability matrix](docs/api.md#http-byte-ranges).
 - Not a full Lavalink server yet: it loads and decodes tracks, but can't play them in Discord.
 
 ## 🛠️ Still building
@@ -189,7 +190,7 @@ Volna already turns links into music. We're nowhere near done.
 
 - 🌋 **Drop-in Lavalink replacement.** Point your bot at Volna and it shouldn't know the difference.
 - 🔎 **More discovery capabilities**, including authorized Spotify search
-- ⏩ **Seeking** via byte-range requests
+- ⏩ **Broader byte-range support** beyond Yandex direct files
 - 🎯 **Smarter Spotify matching** using duration and ISRC, so you get the song, not the one-hour loop
 - 🔑 **Auth**, plus a **credential store** for your source accounts
 - 🧩 **Sharding**
