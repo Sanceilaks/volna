@@ -111,7 +111,7 @@ fn url(kind: &str) -> Url {
 }
 
 fn token() -> HeaderValue {
-    HeaderValue::from_static(TOKEN)
+    HeaderValue::from_static("Bearer fixture-token")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -206,7 +206,7 @@ async fn all_operations_require_valid_request_credentials_before_io() {
     let query = SearchQuery::new("music", 2).unwrap();
     let opaque = HeaderValue::from_bytes(b"opaque-\xff").unwrap();
     let whitespace = HeaderValue::from_static("  ");
-    let malformed = HeaderValue::from_static("Bearer token");
+    let malformed = HeaderValue::from_static("fixture-token");
     for (header, expected) in [
         (None, "spotify_token_required"),
         (Some(&whitespace), "spotify_token_required"),
@@ -385,7 +385,7 @@ fn cache_identity_and_authorization_keep_tokens_scoped_and_redacted() {
     let with = providers
         .metadata_identity(url("track").as_str(), &headers)
         .unwrap();
-    assert_eq!(with.credential(), Some(TOKEN.as_bytes()));
+    assert_eq!(with.credential(), Some(b"Bearer fixture-token".as_slice()));
     assert!(!with.url().contains(TOKEN));
     let auth = crate::api::authorization(Some(&token())).unwrap();
     assert!(auth.is_sensitive());

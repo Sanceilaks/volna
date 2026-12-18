@@ -117,7 +117,11 @@ pub(super) fn authorization(credential: Option<&HeaderValue>) -> Result<HeaderVa
         .ok_or(ResolveError::CredentialsRequired("spotify_token_required"))?
         .to_str()
         .map_err(|_| ResolveError::InvalidCredentials("invalid_spotify_token_header"))?;
-    let token = raw.trim();
+    let token = raw
+        .strip_prefix("Bearer ")
+        .ok_or(ResolveError::InvalidCredentials(
+            "invalid_spotify_token_header",
+        ))?;
     if token.is_empty() {
         return Err(ResolveError::CredentialsRequired("spotify_token_required"));
     }
@@ -130,7 +134,7 @@ pub(super) fn authorization(credential: Option<&HeaderValue>) -> Result<HeaderVa
             "invalid_spotify_token_header",
         ));
     }
-    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+    let mut value = HeaderValue::from_str(raw)
         .map_err(|_| ResolveError::InvalidCredentials("invalid_spotify_token_header"))?;
     value.set_sensitive(true);
     Ok(value)

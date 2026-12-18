@@ -121,10 +121,14 @@ match the encountered entries (`502 youtube_collection_incomplete`).
 
 All Spotify catalog operations use the official [Web API](https://developer.spotify.com/documentation/web-api):
 track metadata, search, playlists, albums and metadata resolution before playback.
-Send an OAuth access token as the raw `X-Spotify-Token` value on each request,
-including `/v4/loadtracks` and streaming requests. Do not include a `Bearer ` prefix.
-Obtain and refresh the access token outside Volna. Its scopes, account country
-and Spotify application access tier determine which catalog entries are accessible.
+`X-Spotify-Token` carries the short-lived OAuth **access token** using the
+standard `Bearer <access-token>` scheme. It is not the Spotify client ID, client
+secret or refresh token. The bot or other caller obtains it from Spotify's token
+endpoint using its own OAuth setup, and refreshes it when it expires. Send the
+complete `Bearer <access-token>` value on each request, including
+`/v4/loadtracks` and streaming requests. Volna forwards this value as Spotify's
+`Authorization` header. Its scopes, account country and
+Spotify application access tier determine which catalog entries are accessible.
 Volna does not exchange client IDs/secrets, refresh tokens or store access tokens
 in adapter state, logs or URLs. A missing token returns `401 spotify_token_required`;
 a malformed header returns `400 invalid_spotify_token_header`; a rejected or expired
@@ -133,7 +137,7 @@ token returns `401 invalid_spotify_token`. Spotify permission failures return
 
 ```sh
 curl -fsS --get http://127.0.0.1:8080/api/v1/search \
-  -H 'X-Spotify-Token: …' \
+  -H 'X-Spotify-Token: Bearer <access-token>' \
   --data-urlencode 'source=spotify' \
   --data-urlencode 'query=Музыка' \
   --data-urlencode 'limit=10'
