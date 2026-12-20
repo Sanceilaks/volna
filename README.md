@@ -73,7 +73,7 @@ Pass a playlist link to `/api/v1/metadata` to get an ordered array of tracks fro
 any of the four sources. Streaming still operates on single tracks.
 See the [API reference](docs/api.md#playlist-metadata) for supported links and
 provider limits, including Spotify Web API pagination and public SoundCloud
-profile likes.
+profile likes, uploads, albums, reposts, and spotlight.
 
 ### 🔎 Search and albums
 Search YouTube, SoundCloud, Yandex Music or Spotify with
