@@ -8,6 +8,7 @@ mod audio;
 mod client_id;
 mod error;
 mod host;
+mod likes;
 mod link;
 mod playlist;
 mod search;
@@ -191,6 +192,13 @@ impl Provider for SoundCloud {
         _: Option<&'a HeaderValue>,
     ) -> volna_core::PlaylistFuture<'a> {
         Box::pin(async move {
+            if let Some(tracks) = self
+                .resolve_likes(url)
+                .await
+                .map_err(Failure::into_resolve)?
+            {
+                return Ok(Some(tracks));
+            }
             self.resolve_playlist(url)
                 .await
                 .map_err(Failure::into_resolve)

@@ -55,7 +55,7 @@ curl -fsS --get http://127.0.0.1:8080/api/v1/metadata \
 | Source | Playlist links |
 | --- | --- |
 | YouTube | `/playlist?list=<id>` and watch or `youtu.be` links with `list=<id>` |
-| SoundCloud | `/<user>/sets/<name>`, API `/playlists/<id>`, and player embeds of these links |
+| SoundCloud | `/<user>/sets/<name>`, API `/playlists/<id>`, player embeds of these links, and public `/<user>/likes` pages |
 | Spotify | `/playlist/<id>`, including localized and embed links, with `X-Spotify-Token` |
 | Yandex Music | `/users/<user>/playlists/<kind>`, with `X-Yandex-Music-Token` on this request |
 
@@ -63,6 +63,11 @@ YouTube follows continuation pages and skips private, deleted, live, and upcomin
 entries that have no on-demand track metadata. It fails rather than truncating
 when pagination loops or exceeds 100 continuation pages or 10,000 tracks.
 SoundCloud hydrates track IDs omitted from the initial set details.
+Public `/<user>/likes` pages resolve the profile, then follow likes pages of 50
+items, at most 200 pages or 10,000 tracks. Repeated tracks stay in upstream
+order. Liked sets and playlists are skipped; empty likes return `[]`. Missing
+profiles return `404`. A likes collection that exceeds the page or track cap,
+or whose next page leaves the API origin, fails rather than truncating.
 Yandex entries without embedded track details are skipped.
 Spotify loads playlist items from the Web API, following pages in order up to
 10,000 entries. Repeated tracks are preserved; null, local, episode and explicitly
