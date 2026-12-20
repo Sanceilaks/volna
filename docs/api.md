@@ -72,6 +72,8 @@ in album order. Empty feeds return `[]`. Missing profiles return `404`. A
 private feed that the API refuses fails rather than returning a partial list.
 A collection that exceeds the page or track cap, or whose next page leaves the
 API origin, fails rather than truncating. Bare profile URLs are not collections.
+`on.soundcloud.com` and `snd.sc` short links are expanded first; the redirect
+must stay on a SoundCloud host, then the canonical track or collection is resolved.
 Yandex entries without embedded track details are skipped.
 Spotify loads playlist items from the Web API, following pages in order up to
 10,000 entries. Repeated tracks are preserved; null, local, episode and explicitly
@@ -340,8 +342,8 @@ Formats that would require conversion, and the `codec`, `time`, `items`, and
 | | Yandex Music | SoundCloud |
 | --- | --- | --- |
 | Credential | `X-Yandex-Music-Token` | None. Volna uses a public website client id |
-| Hosts | `music.yandex.ru`, `music.yandex.com` | `soundcloud.com` (`www.` and `m.` too), `on.soundcloud.com`, `api.soundcloud.com`, `api-v2.soundcloud.com`, `w.soundcloud.com`, `player.soundcloud.com`, `p.soundcloud.com` |
-| A track | `/album/<album>/track/<track>` or `/track/<track>` | `/<user>/<track>`, an optional private `/<secret>`, a short link that is one track, `/tracks/<id>`, or a player embed `?url=` |
+| Hosts | `music.yandex.ru`, `music.yandex.com` | `soundcloud.com` (`www.` and `m.` too), `on.soundcloud.com`, `snd.sc`, `api.soundcloud.com`, `api-v2.soundcloud.com`, `w.soundcloud.com`, `player.soundcloud.com`, `p.soundcloud.com` |
+| A track | `/album/<album>/track/<track>` or `/track/<track>` | `/<user>/<track>`, an optional private `/<secret>`, an `on.soundcloud.com` or `snd.sc` short link, `/tracks/<id>`, or a player embed `?url=` |
 
 `www.music.yandex.ru` is not a Yandex track host. Profiles and stations are
 rejected. Albums are metadata collections, not streamable single tracks.
