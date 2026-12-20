@@ -57,7 +57,7 @@ curl -fsS --get http://127.0.0.1:8080/api/v1/metadata \
 | YouTube | `/playlist?list=<id>` and watch or `youtu.be` links with `list=<id>` |
 | SoundCloud | `/<user>/sets/<name>`, API `/playlists/<id>`, player embeds of these links, and public `/<user>/likes`, `/<user>/tracks`, `/<user>/albums`, `/<user>/reposts`, and `/<user>/spotlight` pages |
 | Spotify | `/playlist/<id>`, including localized and embed links, with `X-Spotify-Token` |
-| Yandex Music | `/users/<user>/playlists/<kind>`, with `X-Yandex-Music-Token` on this request |
+| Yandex Music | `/users/<user>/playlists/<kind>`, `/playlists/<uuid>`, and `/playlist/<uuid>`, with `X-Yandex-Music-Token` on this request |
 
 YouTube follows continuation pages and skips private, deleted, live, and upcoming
 entries that have no on-demand track metadata. It fails rather than truncating
@@ -74,7 +74,10 @@ A collection that exceeds the page or track cap, or whose next page leaves the
 API origin, fails rather than truncating. Bare profile URLs are not collections.
 `on.soundcloud.com` and `snd.sc` short links are expanded first; the redirect
 must stay on a SoundCloud host, then the canonical track or collection is resolved.
-Yandex entries without embedded track details are skipped.
+Yandex owner/kind and UUID playlist links resolve through the catalog and return
+the same ordered track array. Entries without embedded track details are skipped.
+An empty playlist returns `[]`. An unknown UUID returns `404`. A catalog whose
+reported track count does not match the payload fails rather than truncating.
 Spotify loads playlist items from the Web API, following pages in order up to
 10,000 entries. Repeated tracks are preserved; null, local, episode and explicitly
 unplayable entries are skipped. Missing pages or inconsistent counts fail with
