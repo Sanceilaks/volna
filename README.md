@@ -72,7 +72,8 @@ Ask for `m4a`, `mp3` or `flac`, and Volna picks a matching stream when the sourc
 Pass a playlist link to `/api/v1/metadata` to get an ordered array of tracks from
 any of the four sources. Streaming still operates on single tracks.
 See the [API reference](docs/api.md#playlist-metadata) for supported links and
-provider limits, including Spotify Web API pagination.
+provider limits, including Spotify Web API pagination and public SoundCloud
+profile likes.
 
 ### 🔎 Search and albums
 Search YouTube, SoundCloud, Yandex Music or Spotify with
@@ -84,7 +85,7 @@ Lavalink supports `ytsearch:`, `scsearch:` and album collections.
 Yandex and Spotify need a token on every request: `X-Yandex-Music-Token` and
 `X-Spotify-Token`, respectively. Spotify uses the same Web API for tracks, search,
 playlists and albums. YouTube Music albums use
-their public `OLAK5uy_...` playlist links, not `/browse/...` links.
+their public `OLAK5uy_...` playlist links and `/browse/MPREb_...` pages.
 See the [capability matrix and examples](docs/api.md#search-and-albums) for
 supported links, pagination limits and errors.
 

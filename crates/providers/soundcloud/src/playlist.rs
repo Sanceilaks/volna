@@ -111,7 +111,11 @@ impl SoundCloud {
         )))
     }
 
-    async fn hydrate_track(&self, id: u64, secret: Option<&str>) -> Result<Metadata, Failure> {
+    pub(super) async fn hydrate_track(
+        &self,
+        id: u64,
+        secret: Option<&str>,
+    ) -> Result<Metadata, Failure> {
         let bytes = fetch_api(
             &self.api,
             &self.api_base,
