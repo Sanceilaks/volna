@@ -1,6 +1,8 @@
 //! Resolve public YouTube links and open an audio-only HTTPS representation.
 
 mod diagnostics;
+#[cfg(test)]
+mod fixture;
 mod link;
 mod player;
 mod playlist;
@@ -39,6 +41,7 @@ pub struct YouTube {
     http: Client,
     media: Client,
     solver: Solver,
+    web: Url,
 }
 
 impl YouTube {
@@ -54,7 +57,33 @@ impl YouTube {
             http: build_client(allowed_document, Some(REQUEST_TIMEOUT), route)?,
             media: build_client(allowed_media, None, route)?,
             solver: Solver::new(),
+            web: Url::parse(WEB).expect("constant YouTube origin"),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_origins(web: Url) -> Self {
+        let allowed = web.clone();
+        let http = Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 5
+                    || attempt.url().origin() != allowed.origin()
+                    || attempt.url().scheme() != allowed.scheme()
+                {
+                    attempt.error("YouTube redirect target is not allowed")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .expect("YouTube test HTTP client");
+        Self {
+            media: http.clone(),
+            http,
+            solver: Solver::new(),
+            web,
+        }
     }
 
     async fn watch(&self, request: Request<'_>) -> Result<WatchContext, ResolveError> {

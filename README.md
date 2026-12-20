@@ -84,7 +84,7 @@ Lavalink supports `ytsearch:`, `scsearch:` and album collections.
 Yandex and Spotify need a token on every request: `X-Yandex-Music-Token` and
 `X-Spotify-Token`, respectively. Spotify uses the same Web API for tracks, search,
 playlists and albums. YouTube Music albums use
-their public `OLAK5uy_...` playlist links, not `/browse/...` links.
+their public `OLAK5uy_...` playlist links and `/browse/MPREb_...` pages.
 See the [capability matrix and examples](docs/api.md#search-and-albums) for
 supported links, pagination limits and errors.
 

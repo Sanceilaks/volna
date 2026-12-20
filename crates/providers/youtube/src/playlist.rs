@@ -8,12 +8,14 @@ use url::Url;
 use volna_core::{Metadata, ResolveError};
 
 use super::{
-    BAD_PATH, BAD_RESPONSE, WEB, YouTube, diagnostics::Request, document, initial_data,
-    link::valid_video_id,
+    BAD_PATH, BAD_RESPONSE, YouTube,
+    diagnostics::Request,
+    document, initial_data,
+    link::{album_browse_id, valid_video_id},
 };
 
-const BROWSE: &str = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
 const WEB_CLIENT_VERSION: &str = "2.20261101.01.00";
+const REMIX_CLIENT_VERSION: &str = "1.20261201.01.00";
 const MAX_CONTINUATION_PAGES: usize = 100;
 const MAX_TRACKS: usize = 10_000;
 const MAX_PLAYLIST_ID_LENGTH: usize = 128;
@@ -36,24 +38,74 @@ impl YouTube {
         &self,
         url: &Url,
     ) -> Result<Option<volna_core::Album>, ResolveError> {
-        let Some(id) = playlist_id(url)? else {
+        let id = if let Some(browse_id) = album_browse_id(url)? {
+            Some(browse_id)
+        } else {
+            match playlist_id(url)? {
+                Some(id) if id.starts_with("OLAK5uy_") => Some(id),
+                _ => None,
+            }
+        };
+        let Some(id) = id else {
             return Ok(None);
         };
-        if !id.starts_with("OLAK5uy_") {
-            return Ok(None);
-        }
         let request = Request::start("-", "album");
-        let (name, tracks) = request.finish(self.playlist_tracks(request, &id).await)?;
-        Ok(Some(volna_core::Album {
-            name,
-            tracks: tracks
-                .into_iter()
-                .map(|metadata| volna_core::SearchTrack {
-                    url: format!("https://www.youtube.com/watch?v={}", metadata.id),
-                    metadata,
-                })
-                .collect(),
-        }))
+        let result = async {
+            let id = if id.starts_with("OLAK5uy_") {
+                id
+            } else {
+                self.album_playlist_id(request, &id).await?
+            };
+            let (name, tracks) = self.playlist_tracks(request, &id).await?;
+            Ok(volna_core::Album {
+                name,
+                tracks: tracks
+                    .into_iter()
+                    .map(|metadata| volna_core::SearchTrack {
+                        url: format!("https://www.youtube.com/watch?v={}", metadata.id),
+                        metadata,
+                    })
+                    .collect(),
+            })
+        }
+        .await;
+        request.finish(result).map(Some)
+    }
+
+    async fn album_playlist_id(
+        &self,
+        request: Request<'_>,
+        browse_id: &str,
+    ) -> Result<String, ResolveError> {
+        let body = serde_json::json!({
+            "context": {"client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": REMIX_CLIENT_VERSION,
+                "hl": "en"
+            }},
+            "browseId": browse_id
+        });
+        let builder = self
+            .http
+            .post(self.browse_endpoint())
+            .header(http::header::ORIGIN, self.web_origin())
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", REMIX_CLIENT_VERSION)
+            .json(&body);
+        let bytes = self.playlist_document(request, builder).await?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| BAD_RESPONSE)?;
+        album_playlist_id(&data)
+    }
+
+    fn browse_endpoint(&self) -> Url {
+        let mut endpoint = self.web.clone();
+        endpoint.set_path("/youtubei/v1/browse");
+        endpoint.set_query(Some("prettyPrint=false"));
+        endpoint
+    }
+
+    fn web_origin(&self) -> String {
+        self.web.origin().ascii_serialization()
     }
 
     async fn playlist_tracks(
@@ -92,7 +144,7 @@ impl YouTube {
         request: Request<'_>,
         id: &str,
     ) -> Result<(PlaylistPage, BrowseClient), ResolveError> {
-        let mut endpoint = Url::parse(WEB).expect("constant YouTube origin");
+        let mut endpoint = self.web.clone();
         endpoint.set_path("/playlist");
         endpoint.query_pairs_mut().append_pair("list", id);
         let bytes = self
@@ -129,8 +181,8 @@ impl YouTube {
         });
         let builder = self
             .http
-            .post(BROWSE)
-            .header(http::header::ORIGIN, WEB)
+            .post(self.browse_endpoint())
+            .header(http::header::ORIGIN, self.web_origin())
             .header("X-YouTube-Client-Name", "1")
             .header("X-YouTube-Client-Version", version)
             .json(&body);
@@ -193,6 +245,36 @@ fn append_tracks(tracks: &mut Vec<Metadata>, more: Vec<Metadata>) -> Result<(), 
     }
     tracks.extend(more);
     Ok(())
+}
+
+fn album_playlist_id(data: &Value) -> Result<String, ResolveError> {
+    if data
+        .get("alerts")
+        .and_then(Value::as_array)
+        .is_some_and(|alerts| {
+            alerts.iter().any(|alert| {
+                alert.pointer("/alertRenderer/type").and_then(Value::as_str) == Some("ERROR")
+            })
+        })
+    {
+        return Err(ResolveError::NotFound("youtube_not_found"));
+    }
+    if let Some(canonical) = data
+        .pointer("/microformat/microformatDataRenderer/urlCanonical")
+        .and_then(Value::as_str)
+    {
+        let url = Url::parse(canonical).map_err(|_| BAD_RESPONSE)?;
+        if let Some(id) = playlist_id(&url)?
+            && id.starts_with("OLAK5uy_")
+        {
+            return Ok(id);
+        }
+        return Err(BAD_RESPONSE);
+    }
+    if data.get("contents").is_none() {
+        return Err(ResolveError::NotFound("youtube_not_found"));
+    }
+    Err(BAD_RESPONSE)
 }
 
 fn playlist_id(url: &Url) -> Result<Option<String>, ResolveError> {
@@ -612,5 +694,193 @@ mod tests {
         assert_eq!(tracks[0].duration_ms, Some(123_000));
         assert_eq!(continuation.as_deref(), Some("next-page"));
         assert!(page(&[serde_json::json!({"unexpected": {}})]).is_err());
+    }
+
+    #[test]
+    fn maps_album_browse_payloads_to_playlist_ids_or_failures() {
+        let mapped = serde_json::json!({
+            "microformat": {"microformatDataRenderer": {
+                "urlCanonical": "https://music.youtube.com/playlist?list=OLAK5uy_album"
+            }},
+            "contents": {}
+        });
+        assert_eq!(album_playlist_id(&mapped).unwrap(), "OLAK5uy_album");
+        assert!(matches!(
+            album_playlist_id(&serde_json::json!({"alerts":[{"alertRenderer":{"type":"ERROR"}}]})),
+            Err(ResolveError::NotFound("youtube_not_found"))
+        ));
+        assert!(matches!(
+            album_playlist_id(&serde_json::json!({"responseContext":{}})),
+            Err(ResolveError::NotFound("youtube_not_found"))
+        ));
+        assert!(
+            album_playlist_id(&serde_json::json!({
+                "microformat": {"microformatDataRenderer": {
+                    "urlCanonical": "https://music.youtube.com/playlist?list=PLregular"
+                }},
+                "contents": {}
+            }))
+            .is_err()
+        );
+        assert!(album_playlist_id(&serde_json::json!({"contents":{}})).is_err());
+    }
+
+    fn playlist_html(title: &str, rows: Vec<Value>) -> String {
+        let data = serde_json::json!({
+            "metadata": {"playlistMetadataRenderer": {"title": title}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                {"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+                    {"itemSectionRenderer": {"contents": [
+                        {"playlistVideoListRenderer": {"contents": rows}}
+                    ]}}
+                ]}}}}
+            ]}}
+        });
+        format!("<script>var ytInitialData = {data};</script>")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolves_browse_albums_in_playlist_order() {
+        let (origin, hits) = crate::fixture::serve(|path, query, body| match path {
+            "/youtubei/v1/browse" => {
+                assert!(body.contains("MPREb_album"));
+                crate::fixture::Reply::body(
+                    200,
+                    "application/json",
+                    r#"{"microformat":{"microformatDataRenderer":{"urlCanonical":"https://music.youtube.com/playlist?list=OLAK5uy_album"}},"contents":{}}"#,
+                )
+            }
+            "/playlist" => {
+                assert!(query.contains("list=OLAK5uy_album"));
+                crate::fixture::Reply::body(
+                    200,
+                    "text/html",
+                    playlist_html(
+                        "Fixture album",
+                        vec![
+                            serde_json::json!({"playlistVideoRenderer":{"videoId":"Dtbfj8uJyH4","title":{"simpleText":"First"},"shortBylineText":{"simpleText":"Artist"},"lengthSeconds":"90"}}),
+                            serde_json::json!({"playlistVideoRenderer":{"videoId":"jNQXAC9IVRw","title":{"simpleText":"Second"},"lengthSeconds":"19"}}),
+                        ],
+                    ),
+                )
+            }
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+        let provider = YouTube::with_origins(origin);
+        let album = provider
+            .resolve_album(&Url::parse("https://music.youtube.com/browse/MPREb_album").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(album.name, "Fixture album");
+        assert_eq!(
+            album
+                .tracks
+                .iter()
+                .map(|track| track.metadata.id.as_str())
+                .collect::<Vec<_>>(),
+            ["Dtbfj8uJyH4", "jNQXAC9IVRw"]
+        );
+        assert_eq!(album.tracks[0].metadata.artist.as_deref(), Some("Artist"));
+        let paths: Vec<_> = hits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|hit| hit.path.clone())
+            .collect();
+        assert_eq!(paths, ["/youtubei/v1/browse", "/playlist"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn empty_browse_albums_return_no_tracks() {
+        let (origin, _) = crate::fixture::serve(|path, _, _| match path {
+            "/youtubei/v1/browse" => crate::fixture::Reply::body(
+                200,
+                "application/json",
+                r#"{"microformat":{"microformatDataRenderer":{"urlCanonical":"https://www.youtube.com/playlist?list=OLAK5uy_empty"}},"contents":{}}"#,
+            ),
+            "/playlist" => {
+                crate::fixture::Reply::body(200, "text/html", playlist_html("Empty", Vec::new()))
+            }
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+        let album = YouTube::with_origins(origin)
+            .resolve_album(&Url::parse("https://music.youtube.com/browse/MPREb_empty").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(album.tracks.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn album_browse_reports_missing_and_upstream_failures() {
+        let (missing, _) = crate::fixture::serve(|path, _, _| match path {
+            "/youtubei/v1/browse" => {
+                crate::fixture::Reply::body(200, "application/json", r#"{"responseContext":{}}"#)
+            }
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+        let err = YouTube::with_origins(missing)
+            .resolve_album(&Url::parse("https://music.youtube.com/browse/MPREb_missing").unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ResolveError::NotFound("youtube_not_found")));
+
+        let (failed, _) = crate::fixture::serve(|path, _, _| match path {
+            "/youtubei/v1/browse" => crate::fixture::Reply::body(500, "text/plain", "nope"),
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+        let err = YouTube::with_origins(failed)
+            .resolve_album(&Url::parse("https://www.youtube.com/browse/MPREb_failed").unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ResolveError::Upstream("youtube_unavailable")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ordinary_playlists_are_not_albums_and_olak_lists_still_resolve() {
+        let (origin, hits) = crate::fixture::serve(|path, query, _| match path {
+            "/playlist" => {
+                assert!(query.contains("list=OLAK5uy_album"));
+                crate::fixture::Reply::body(
+                    200,
+                    "text/html",
+                    playlist_html(
+                        "Listed album",
+                        vec![serde_json::json!({"playlistVideoRenderer":{"videoId":"Dtbfj8uJyH4","title":{"simpleText":"Song"},"lengthSeconds":"90"}})],
+                    ),
+                )
+            }
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+        let provider = YouTube::with_origins(origin);
+        assert!(
+            provider
+                .resolve_album(
+                    &Url::parse("https://www.youtube.com/playlist?list=PLregular").unwrap()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let album = provider
+            .resolve_album(
+                &Url::parse("https://music.youtube.com/playlist?list=OLAK5uy_album").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(album.tracks[0].metadata.id, "Dtbfj8uJyH4");
+        assert!(
+            hits.lock()
+                .unwrap()
+                .iter()
+                .all(|hit| hit.path == "/playlist")
+        );
     }
 }

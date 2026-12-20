@@ -114,7 +114,7 @@ match the encountered entries (`502 youtube_collection_incomplete`).
 
 | Provider/source | Search | Album links | Pagination and limits | Credentials and metadata |
 | --- | --- | --- | --- | --- |
-| `youtube` | Public YouTube video results | YouTube / YouTube Music `/playlist?list=OLAK5uy_...` and watch links with that list | Search: initial page only. Albums: up to 100 continuations / 10,000 tracks; repeated tokens fail | None. Title, channel, duration and thumbnail; unavailable/live/upcoming entries excluded |
+| `youtube` | Public YouTube video results | YouTube / YouTube Music `/playlist?list=OLAK5uy_...`, watch links with that list, and `/browse/MPREb_...` album pages. `/browse/OLAK5uy_...` and `/browse/VLOLAK5uy_...` are accepted as the same albums | Search: initial page only. Albums: browse IDs resolve to the public `OLAK5uy_...` playlist, then up to 100 continuations / 10,000 tracks; repeated tokens fail | None. Title, channel, duration and thumbnail; unavailable/live/upcoming entries excluded |
 | `soundcloud` | Public track search | Existing `/<user>/sets/<name>` and API `/playlists/<id>` links, including album sets | Search: first page. Sets: complete embedded list, at most 10,000 items; missing track details hydrated with concurrency 8 | None. Title, publisher/uploader, duration and artwork where available |
 | `yandex-music` | Catalog track search | `/album/<numeric-id>` | Search: page 0 only. Albums: ordered volumes, at most 10,000 entries, catalog count must match | Request-scoped `X-Yandex-Music-Token`. Existing track metadata fields |
 | `spotify` | Web API track search; first page, up to 50 results | `/album/<id>`, localized and embed variants | Albums and playlists: sequential API pagination, up to 10,000 entries; missing pages or inconsistent counts fail | Request-scoped `X-Spotify-Token`. Track title, artist credits, duration and artwork where available; album tracks inherit album artwork |
@@ -144,8 +144,9 @@ curl -fsS --get http://127.0.0.1:8080/api/v1/search \
 ```
 
 Spotify streaming uses SoundCloud matching with YouTube fallback,
-**not native Spotify playback**. YouTube Music's `/browse/...` album links and dedicated Music search
-(`ytmsearch:`) are not supported; use its public album playlist URL.
+**not native Spotify playback**. Dedicated YouTube Music search (`ytmsearch:`)
+is not supported. Channel, artist and ordinary playlist `/browse/...` pages are
+not album links.
 
 Search and album metadata never open audio, bypass Redis, and use
 `Cache-Control: no-store`. Clients must resend their provider token when streaming
