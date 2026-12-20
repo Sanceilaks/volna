@@ -8,10 +8,11 @@ mod audio;
 mod client_id;
 mod error;
 mod host;
-mod likes;
 mod link;
 mod playlist;
+mod profile;
 mod search;
+mod short;
 mod track;
 mod upstream;
 
@@ -28,7 +29,7 @@ use crate::audio::Resolved;
 use crate::error::Failure;
 use crate::link::Target;
 use crate::track::track_from_payload;
-use crate::upstream::{build_api, build_media, build_web, fetch_api, resolve_url};
+use crate::upstream::{build_api, build_media, build_short, build_web, fetch_api, resolve_url};
 
 fn is_soundcloud_host(host: &str) -> bool {
     link::classify_host(host).is_some()
@@ -36,14 +37,16 @@ fn is_soundcloud_host(host: &str) -> bool {
 
 /// SoundCloud adapter.
 ///
-/// The three HTTP clients are reused across requests. `api` is the only client
+/// The HTTP clients are reused across requests. `api` is the only client
 /// that sends the public client id, and only to the API origin. `media` fetches
-/// playlists and audio without that id. The id is cached on this value; it is
+/// playlists and audio without that id. `short` expands short links without
+/// following an off-site redirect. The id is cached on this value; it is
 /// not a listener token and is not stored in a shared cache.
 pub struct SoundCloud {
     api: reqwest::Client,
     web: reqwest::Client,
     media: reqwest::Client,
+    short: reqwest::Client,
     api_base: Url,
     web_base: Url,
     cached_id: Mutex<Option<String>>,
@@ -78,10 +81,12 @@ impl SoundCloud {
         let api = build_api(&api_base, route)?;
         let web = build_web(&web_base, route)?;
         let media = build_media(&api_base, route)?;
+        let short = build_short(route)?;
         Ok(Self {
             api,
             web,
             media,
+            short,
             api_base,
             web_base,
             cached_id: Mutex::new(None),
@@ -89,7 +94,8 @@ impl SoundCloud {
     }
 
     async fn resolve(&self, url: &Url) -> Result<Resolved, Failure> {
-        let target = Target::parse(url)?;
+        let canonical = self.canonical_url(url).await?;
+        let target = Target::parse(&canonical)?;
         let started = Url::parse(&target.page)
             .map(|page| loggable_url(&page))
             .unwrap_or_else(|_| loggable_url(url));
@@ -169,7 +175,11 @@ impl Provider for SoundCloud {
         _: Option<&'a HeaderValue>,
     ) -> volna_core::AlbumFuture<'a> {
         Box::pin(async move {
-            self.resolve_set(url)
+            let canonical = self
+                .canonical_url(url)
+                .await
+                .map_err(Failure::into_resolve)?;
+            self.resolve_set(&canonical)
                 .await
                 .map_err(Failure::into_resolve)?
                 .map(|(name, tracks)| {
@@ -192,14 +202,18 @@ impl Provider for SoundCloud {
         _: Option<&'a HeaderValue>,
     ) -> volna_core::PlaylistFuture<'a> {
         Box::pin(async move {
+            let canonical = self
+                .canonical_url(url)
+                .await
+                .map_err(Failure::into_resolve)?;
             if let Some(tracks) = self
-                .resolve_likes(url)
+                .resolve_profile(&canonical)
                 .await
                 .map_err(Failure::into_resolve)?
             {
                 return Ok(Some(tracks));
             }
-            self.resolve_playlist(url)
+            self.resolve_playlist(&canonical)
                 .await
                 .map_err(Failure::into_resolve)
         })
@@ -301,6 +315,8 @@ mod tests {
             ("https://www.soundcloud.com/artist/track", true),
             ("https://m.soundcloud.com/artist/track", true),
             ("https://on.soundcloud.com/abc", true),
+            ("https://snd.sc/abc", true),
+            ("https://www.snd.sc/abc", true),
             ("https://api.soundcloud.com/tracks/20", true),
             ("https://api-v2.soundcloud.com/tracks/20", true),
             (

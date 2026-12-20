@@ -86,6 +86,19 @@ pub(super) fn build_web(
         .build()
 }
 
+/// Short-link hops. Redirects are inspected by the adapter so an off-site
+/// `Location` is refused before it is requested, and the client id is never sent.
+pub(super) fn build_short(route: &volna_core::OutboundRoute) -> reqwest::Result<reqwest::Client> {
+    route
+        .apply(reqwest::Client::builder())
+        .user_agent(USER_AGENT)
+        .timeout(WEB_TIMEOUT)
+        .connect_timeout(REQUEST_TIMEOUT)
+        .referer(false)
+        .redirect(Policy::none())
+        .build()
+}
+
 pub(super) fn build_media(
     api_base: &Url,
     route: &volna_core::OutboundRoute,

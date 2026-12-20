@@ -37,7 +37,7 @@ pub(crate) fn classify_host(host: &str) -> Option<Host> {
     match host {
         "w.soundcloud.com" | "player.soundcloud.com" | "p.soundcloud.com" => Some(Host::Player),
         "api.soundcloud.com" | "api-v2.soundcloud.com" => Some(Host::Api),
-        "on.soundcloud.com" => Some(Host::Short),
+        "on.soundcloud.com" | "snd.sc" | "www.snd.sc" => Some(Host::Short),
         "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => Some(Host::Web),
         _ => None,
     }
@@ -47,8 +47,9 @@ impl Target {
     /// Classifies a SoundCloud URL as one track.
     ///
     /// Player pages contribute the track address in their `url` query. Short
-    /// `on.soundcloud.com` links are resolved as-is; the API says whether the
-    /// target is a track.
+    /// `on.soundcloud.com` and `snd.sc` links are expanded to a canonical URL
+    /// before this parser runs. If expansion cannot see a redirect, the short
+    /// URL is resolved as-is and the API says whether the target is a track.
     pub(crate) fn parse(url: &Url) -> Result<Self, Failure> {
         match url.host_str().and_then(classify_host) {
             Some(Host::Player) => Self::parse(&player_url(url)?),
@@ -181,6 +182,7 @@ mod tests {
                 Some(None),
             ),
             ("https://on.soundcloud.com/abc", Some(None)),
+            ("https://snd.sc/abc", Some(None)),
             (
                 "https://w.soundcloud.com/player/?url=https%3A%2F%2Fsoundcloud.com%2Fartist%2Ftrack",
                 Some(None),

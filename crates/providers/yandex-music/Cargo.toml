@@ -18,7 +18,7 @@ url.workspace = true
 volna-core.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 
 [lints]
 workspace = true
